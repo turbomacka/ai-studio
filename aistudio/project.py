@@ -64,12 +64,14 @@ def detect_verify(root: Path) -> list:
         except ValueError:
             scripts = {}
         cmds = []
-        if "build" in scripts and "test" not in scripts:
+        if "build" in scripts:
             cmds.append("npm run build")
-        elif "typecheck" in scripts and "test" not in scripts:
+        elif "typecheck" in scripts:
             cmds.append("npm run typecheck")
         if "test" in scripts:
-            cmds.append("npm test --silent")
+            test_val = str(scripts.get("test") or "")
+            if "no test specified" not in test_val.lower():
+                cmds.append("npm test --silent")
         return cmds
     if (root / "pyproject.toml").exists() or (root / "setup.py").exists() or list(root.glob("*.py")) \
             or (root / "tests").is_dir():
@@ -114,6 +116,10 @@ def inspect_folder(path: Path) -> dict:
         stack = "web"
     else:
         stack = "other"
+    has_web_ui = any(
+        (root / rel).is_file()
+        for rel in ("index.html", "public/index.html", "dist/index.html", "web/index.html", "demo/public/index.html")
+    )
     return {
         "ok": True,
         "path": str(root),
@@ -125,7 +131,7 @@ def inspect_folder(path: Path) -> dict:
         "prepare": prepare,
         "verify": verify,
         "prepare_network": bool(prepare),
-        "has_web_ui": (root / "index.html").is_file(),
+        "has_web_ui": has_web_ui,
     }
 
 

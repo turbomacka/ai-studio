@@ -175,6 +175,7 @@ class Conductor:
         self._git_lock = threading.RLock()
         self._integrate_lock = threading.RLock()
         self._verify_tree_cache = {}
+        self._sandbox_preflight_cache = {}
         self._live = _LiveTracker(self.sdir / "live.json")
 
     # ------------------------------------------------------------------ small helpers
@@ -675,9 +676,87 @@ class Conductor:
         files = [p for p in gitx.ls_tree(self.root, ref) if p.startswith(".ai/requirements/")]
         return "\n\n".join(f"# {p}\n{self.read_text_at(ref, p)}" for p in files)
 
+    @staticmethod
+    def _parse_node_major_requirement(spec: str) -> int | None:
+        m = re.search(r"(\d{2})(?:\.\d+)?", str(spec or ""))
+        return int(m.group(1)) if m else None
+
+    @staticmethod
+    def _defect_tokens(text: str) -> set[str]:
+        words = re.findall(r"[a-zåäö0-9]{3,}", (text or "").lower())
+        stop = {"fix", "the", "and", "for", "med", "och", "att", "det", "som", "inte", "har", "still", "defect"}
+        return {w for w in words if w not in stop and not w.isdigit()}
+
+    @classmethod
+    def _defect_matches_existing(cls, problem: str, existing_titles: list[str]) -> int:
+        toks = cls._defect_tokens(problem)
+        norm_p = re.sub(r"\s+", " ", (problem or "").strip().lower())[:55]
+        hits = 0
+        for title in existing_titles:
+            t_clean = re.sub(r"^fix:\s*", "", (title or "").strip(), flags=re.I)
+            norm_t = re.sub(r"\s+", " ", t_clean.lower())[:55]
+            if norm_p and norm_t and (norm_p == norm_t or norm_p[:40] == norm_t[:40]):
+                hits += 1
+                continue
+            t_toks = cls._defect_tokens(t_clean)
+            if toks and t_toks:
+                jaccard = len(toks & t_toks) / max(1, len(toks | t_toks))
+                if jaccard >= 0.5:
+                    hits += 1
+        return hits
+
+    def check_sandbox_preflight(self, g: dict, tip: str) -> str:
+        """Fail fast before planning if the configured container sandbox lacks required image or Node runtime."""
+        if self.backend not in ("podman", "docker"):
+            return ""
+        cfg = self.trusted_cfg(g["id"])
+        img = cfg.get("check_image") or self.ucfg["sandbox"].get("image") or sandbox.CONTAINER_IMAGE
+        cache_key = (self.backend, img)
+        cached = self._sandbox_preflight_cache.get(cache_key)
+        if cached is None:
+            insp = run([self.backend, "image", "inspect", img], timeout=20)
+            if insp.code != 0:
+                cached = {"exists": False, "node_major": None}
+            else:
+                nr = run([self.backend, "run", "--rm", "--network", "none", img, "node", "-v"], timeout=20)
+                nm = re.search(r"v(\d+)\.", nr.stdout or "") if nr.code == 0 else None
+                cached = {"exists": True, "node_major": int(nm.group(1)) if nm else None}
+            self._sandbox_preflight_cache[cache_key] = cached
+        if not cached["exists"]:
+            msg = f"Sandbox image {img!r} is missing for {self.backend}."
+            self.ask("env", {"description": msg,
+                             "consequence": f"Goal {g['id']} cannot be verified until the image is built.",
+                             "continues": "Other goals using available images."},
+                     recommendation=f"Build {img} (or run `aistudio setup`) and retry.",
+                     within_mandate=False, reversible=True, goal=g["id"], once_key=f"env:img:{img}")
+            return msg
+        raw_pkg = gitx.show(self.root, tip, "package.json")
+        if raw_pkg:
+            try:
+                pkg = json.loads(raw_pkg.decode("utf-8", errors="replace"))
+            except ValueError:
+                pkg = {}
+            eng = (pkg.get("engines") or {}).get("node") if isinstance(pkg, dict) else None
+            req_major = self._parse_node_major_requirement(eng) if eng else None
+            have_major = cached.get("node_major")
+            if req_major and have_major is not None and have_major < req_major:
+                msg = (f"Project package.json requires Node {eng} (major {req_major}), "
+                       f"but sandbox image {img} has Node {have_major}.")
+                self.ask("env", {"description": msg,
+                                 "consequence": f"Goal {g['id']} pauses before planning so budget is not wasted on an incompatible sandbox.",
+                                 "continues": "Other goals."},
+                         recommendation=f"Rebuild {img} with Node {req_major}+ (or set check_image in .ai/project.json).",
+                         within_mandate=False, reversible=True, goal=g["id"],
+                         once_key=f"env:node:{img}:{req_major}")
+                return msg
+        return ""
+
     def plan_goal(self, g: dict) -> str:
         """Plan, review and lock a goal. Returns '' or a reason the goal could not be planned."""
         tip = gitx.rev(self.root, self.integ)
+        preflight_err = self.check_sandbox_preflight(g, tip)
+        if preflight_err:
+            return preflight_err
         base_ref = self.trusted_baseline()
         vision = self.read_text_at(tip, ".ai/VISION.md")
         reqs = self.requirements_at(tip)
@@ -1393,7 +1472,27 @@ class Conductor:
 
     def defects(self, g: dict, findings: list) -> str:
         replans = int(g.get("replans") or 0)
-        max_replans = int(self.limits["replans"]) + int((g.get("data") or {}).get("extra_replans") or 0)
+        extra = int((g.get("data") or {}).get("extra_replans") or 0)
+        max_replans = int(self.limits["replans"]) + extra
+        existing_fix_titles = [
+            x.get("title") or "" for x in self.store.tasks(g["id"])
+            if str(x.get("title") or "").lower().startswith("fix:")
+        ]
+        repeated = [
+            f for f in findings
+            if self._defect_matches_existing(f.get("problem", ""), existing_fix_titles) >= (1 + extra)
+        ]
+        if repeated:
+            summary = "; ".join(f.get("problem", "") for f in repeated)[:600]
+            self.ask("defects", {
+                "description": f"Goal {g['id']} repeated the same product verification defect after an earlier fix attempt: {summary}",
+                "consequence": "The goal pauses instead of looping on redundant Fix tasks (this often indicates an environment/sandbox gap or an external requirement that a shell-less agent cannot run).",
+                "continues": "Other goals.",
+            }, recommendation="Check the environment/requirements, update .ai/project.json or answer with --accept to allow one more fix round.",
+                within_mandate=False, reversible=True, goal=g["id"], once_key=f"defects:repeat:{g['id']}:{replans}")
+            self.store.event("defect_loop_stopped", g["id"], replans=replans, repeated=len(repeated))
+            self.store.goal_update(g["id"], status="blocked")
+            return "blocked"
         if replans >= max_replans:
             self.ask("defects", {"description": f"Goal {g['id']} still has defects after {replans} rounds: "
                                                 + "; ".join(f.get("problem", "") for f in findings)[:600],

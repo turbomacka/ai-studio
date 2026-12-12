@@ -191,13 +191,13 @@ class ActivationCLITests(unittest.TestCase):
 
         activate = (python, "-I", "-m", "aistudio", "activate")
         current = (kit / "VERSION").read_text(encoding="utf-8").strip()
-        self.assertEqual(current, "1.1.0")
+        self.assertEqual(current, "1.1.1")
         run(*activate, make_kit("0.1.0"))
         run(*activate, make_kit(current), "--approve-policy")
 
         wrapper = bin_dir / "aistudio"
-        self.assertEqual(run(wrapper, "--version"), "aistudio 1.1.0")
-        manifests = [studio_home / "engines" / version / "MANIFEST.json" for version in ("0.1.0", "1.1.0")]
+        self.assertEqual(run(wrapper, "--version"), "aistudio 1.1.1")
+        manifests = [studio_home / "engines" / version / "MANIFEST.json" for version in ("0.1.0", "1.1.1")]
         for manifest in manifests:
             self.assertTrue(manifest.is_file(), f"missing {manifest}")
 

@@ -4,9 +4,10 @@ from __future__ import annotations
 import json
 
 RULES = """Rules for this run:
-- You cannot run commands or tests. AI Studio runs every check in an isolated sandbox and shows you the output.
+- You cannot run commands, Docker, browsers, or tests. AI Studio runs every check in an isolated offline sandbox and shows you the output.
   NEVER write `BLOCKED:` because you cannot run commands, tests, or inspect sandbox output — finish your edits
   and let AI Studio run the sandbox checks automatically after your reply.
+  NEVER assume or demand that another agent will execute Docker/shell commands and commit runtime logs, screenshots, or evidence files into git.
 - Edit only what the task needs and keep the total diff compact (well under 800 lines; split or trim boilerplate if needed). Never edit .ai/, tests/golden/, AGENTS.md, CLAUDE.md or any agent settings
   or instruction file (AGENTS.override.md, CLAUDE.local.md, GEMINI.md, .claude/, .codex/, .gemini/, .mcp.json).
   AI Studio restores such edits and records them as security incidents.
@@ -75,6 +76,8 @@ def review(task: dict, contract: dict, diff_text: str, stat: str, skills_text: s
         "Judge the diff against the contract, the product requirements in .ai/requirements/ and AGENTS.md.",
         "Read surrounding code when the diff alone is not enough. A blocker must carry evidence: the failing input,",
         "the violated requirement or the broken behaviour. Style preferences are nits, never blockers.",
+        "Remember: builders have no shell, Docker, browser, or network access. Never demand that a builder run commands",
+        "and commit runtime-generated screenshots, logs, or evidence artifacts into git; judge the code and automated tests.",
         "", "Contract:", "```json", json.dumps(contract, indent=2, ensure_ascii=False), "```",
     ]
     if skills_text:
@@ -117,6 +120,9 @@ def plan(goal: dict, vision: str, requirements: str, existing: str, max_tasks: i
              "(split large UI/API work into smaller tasks rather than one huge file). Each criterion must describe a user-visible result and how a test",
              "proves it. Each task must serve at least one criterion and produce concrete code/test file changes",
              "(never create a verification-only 'run tests' task — AI Studio runs verification automatically).",
+             "Every task's acceptance criteria MUST be achievable purely by editing code/test files and verifiable by AI Studio's offline sandbox (`verify` and optional `product_check.ui`).",
+             "NEVER create a task that requires an agent to run Docker Compose, start external services, or commit runtime-generated screenshots/evidence reports into git.",
+             "If the product owner's order explicitly demands Docker-in-Docker, live external APIs, or hand-committed runtime evidence artifacts that cannot be satisfied by code + sandbox tests, list that specific blocker in `questions` instead of planning an impossible task.",
              "Never drop or weaken a requirement.",
              "Mark a task critical when it touches money, VAT, bookkeeping, security, data migrations or",
              "integrations. depends lists indexes of earlier tasks. Leave allow_protected empty: agents may never",
@@ -151,6 +157,7 @@ def plan_review(goal: dict, plan_json: dict, requirements: str) -> str:
         f"You are the PLAN REVIEWER for goal {goal['id']}. Another model wrote the plan.",
         "Check that the criteria cover the whole order and the requirements, that each criterion is testable,",
         "that no requirement is weakened, and that the tasks are small, ordered and sufficient.",
+        "Also reject any task that requires a shell-less agent to execute Docker/commands or commit runtime-generated screenshots or evidence files into git.",
         "", "Order:", goal["title"], "", "Requirements:", requirements or "(none)", "", "Plan:", "```json",
         json.dumps(plan_json, indent=2, ensure_ascii=False), "```", "",
         "Answer with JSON only, matching this schema:", json.dumps(PLAN_REVIEW_SCHEMA), "", RULES])
@@ -176,6 +183,8 @@ def product(goal: dict, vision: str, requirements: str, flows: list, skills_text
         "below, which AI Studio ran in an isolated sandbox, and read the code where needed.",
         "Report FAIL only with evidence: an output that contradicts a requirement touched by this goal,",
         "or a requirement ordered by this goal with no working behaviour behind it.",
+        "Remember: builders have no shell, Docker, browser, or network access and AI Studio's sandbox discards temporary run trees.",
+        "Never report a finding demanding that a builder agent execute Docker/Playwright and commit runtime logs, screenshots, or evidence files into git — only report real code, automated-test, or observed UI/behaviour defects fixable by editing code.",
         "When verdict is PASS, findings MUST be an empty array [].", "", "Original order:", goal["title"], "",
         "Vision:", vision or "(none)", "", "Requirements:", requirements or "(none)", "", "User flows:", shown,
     ]
