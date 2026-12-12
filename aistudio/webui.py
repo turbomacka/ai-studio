@@ -20,7 +20,7 @@ import webbrowser
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from . import advisor, common, github, gitx, local_http, project, roles, service
+from . import advisor, common, github, gitx, local_http, preview, project, roles, service
 from .conductor import is_running, open_store, state_dir
 from .config import ensure_user_config, load_project, load_user, user_config_path
 from .store import ledger_init_lock
@@ -125,7 +125,8 @@ PUBLIC_FIELDS = {
         "alerts": [{"kind": str, "task": str, "label": str}],
         "active_calls": [{"agent": str, "role": str, "task": str, "elapsed_s": int, "activity": str}],
         "feed": [{"at": str, "agent": str, "role": str, "task": str, "kind": str, "text": str}],
-        "can_preview": bool, "preview_url": str, "preview_path": str, "can_vscode": bool,
+        "can_preview": bool, "preview_url": str, "preview_path": str,
+        "preview_kind": str, "preview_running": bool, "can_vscode": bool,
     },
     "/api/remote": {
         "ok": bool, "allowed_hosts": [str], "active_hosts": [str],
@@ -134,6 +135,7 @@ PUBLIC_FIELDS = {
     },
     "/api/notify/test": {"ok": bool, "message": str},
     "/api/preview/start": {"ok": bool, "url": str, "running": bool},
+    "/api/preview/stop": {"ok": bool, "running": bool, "message": str},
     "/api/editor/open": {"ok": bool, "message": str, "wsl_path": str},
     "/api/brief": {
         "ok": bool, "vision": str, "requirements": str,
@@ -803,9 +805,26 @@ def _live_payload(root, cfg, server=None) -> dict:
             alerts.append({"kind": "stale", "task": t["id"],
                            "label": f"{t['id']} påbörjad men teamet står stilla"})
 
-    can_preview = _preview_web_root(root) is not None
-    preview_url = _preview_url_for(server, cfg["id"]) if can_preview else ""
+    static_root = _preview_web_root(root)
+    dyn_spec = preview.parse_dynamic_spec(cfg)
+    force_dyn = bool(isinstance((cfg.get("product_check") or {}).get("ui"), dict)
+                     and (cfg["product_check"]["ui"].get("mode") == "dynamic"))
+    if dyn_spec is not None and (static_root is None or force_dyn):
+        preview_kind = "dynamic"
+    elif static_root is not None:
+        preview_kind = "static"
+    else:
+        preview_kind = ""
+    can_preview = bool(preview_kind)
+    preview_url = _preview_url_for(server, cfg["id"]) if preview_kind == "static" else ""
     preview_path = f"/preview/{cfg['id']}/" if can_preview else ""
+    if preview_kind == "dynamic":
+        preview_running = bool(server is not None and hasattr(server, "_dyn_previews")
+                               and server._dyn_previews.is_running(cfg["id"]))
+        if preview_running:
+            preview_url = preview_path
+    else:
+        preview_running = bool(preview_url)
     active_calls, feed = _read_live_state(cfg["id"], running)
     return {
         "ok": True,
@@ -821,6 +840,8 @@ def _live_payload(root, cfg, server=None) -> dict:
         "can_preview": can_preview,
         "preview_url": preview_url,
         "preview_path": preview_path,
+        "preview_kind": preview_kind,
+        "preview_running": preview_running,
         "can_vscode": bool(shutil.which("code")),
     }
 
@@ -1783,13 +1804,51 @@ def _notify_test_post(server, body):
     return 200, "/api/notify/test", {"ok": True, "message": msg}
 
 
+def _use_dynamic_preview(root: Path, cfg: dict) -> bool:
+    if preview.parse_dynamic_spec(cfg) is None:
+        return False
+    force_dyn = bool(isinstance((cfg.get("product_check") or {}).get("ui"), dict)
+                     and (cfg["product_check"]["ui"].get("mode") == "dynamic"))
+    return _preview_web_root(root) is None or force_dyn
+
+
 def _preview_start(server, body):
     root, cfg = _resolve_project(server, body.get("project"))
+    if _use_dynamic_preview(root, cfg):
+        try:
+            res = server._dyn_previews.start(root, cfg, load_user())
+        except common.Fail as e:
+            raise _HttpError(400, str(e)) from None
+        return 200, "/api/preview/start", res
     url = _start_preview_server(server, root, cfg)
     return 200, "/api/preview/start", {"ok": True, "url": url, "running": True}
 
 
 _preview_start.fail_message = "Förhandsvisningen kunde inte startas."
+
+
+def _preview_stop(server, body):
+    _, cfg = _resolve_project(server, body.get("project"))
+    pid = cfg["id"]
+    stopped = False
+    if hasattr(server, "_dyn_previews"):
+        stopped = server._dyn_previews.stop(pid) or stopped
+    with server._preview_lock:
+        entry = server._preview_servers.pop(pid, None)
+    if entry is not None:
+        httpd, thread, _, _ = entry
+        try:
+            httpd.shutdown()
+            httpd.server_close()
+        except Exception:
+            pass
+        thread.join(timeout=1.0)
+        stopped = True
+    return 200, "/api/preview/stop", {
+        "ok": True,
+        "running": False,
+        "message": "Förhandsvisningen stoppades." if stopped else "Ingen förhandsvisning var igång.",
+    }
 
 
 POST_ROUTES = {
@@ -1809,6 +1868,7 @@ POST_ROUTES = {
     "/api/run/stop": _run_stop,
     "/api/task/note": _task_note,
     "/api/preview/start": _preview_start,
+    "/api/preview/stop": _preview_stop,
     "/api/brief": _brief_save,
     "/api/editor/open": _editor_open,
     "/api/remote/config": _remote_config_post,
@@ -2879,6 +2939,7 @@ dialog.drawer {
 <p id="project-status"></p>
 <div class="actions">
 <a id="preview-link" class="preview-link" target="_blank" rel="noopener" hidden>Öppna förhandsvisning ↗</a>
+<button type="button" id="preview-stop" class="btn-stop" hidden>Stoppa förhandsvisning</button>
 <span id="run-feedback" class="muted" role="status"></span>
 </div>
 </div>
@@ -3451,6 +3512,8 @@ let activeCallsSnapshot = [];
 let activeCallsCapturedAt = 0;
 let activeCallsTimer = null;
 let lastPreviewPath = "";
+let lastPreviewKind = "";
+let lastPreviewRunning = false;
 
 function formatElapsed(sec) {
     const s = Math.max(0, Math.floor(sec));
@@ -3711,12 +3774,21 @@ function renderLive(data) {
     updateAttentionUI();
     const previewBtn = byId("preview-open");
     const previewLink = byId("preview-link");
+    const previewStop = byId("preview-stop");
     const vscodeBtn = byId("vscode-open");
     lastPreviewPath = data.preview_path || data.preview_url || "";
-    if (previewBtn) previewBtn.hidden = !data.can_preview;
+    lastPreviewKind = data.preview_kind || "";
+    lastPreviewRunning = Boolean(data.preview_running);
+    if (previewBtn) {
+        previewBtn.hidden = !data.can_preview;
+        previewBtn.textContent = (lastPreviewKind === "dynamic" && lastPreviewRunning)
+            ? "Öppna appen" : "Provkör appen";
+    }
     if (vscodeBtn) vscodeBtn.hidden = !data.can_vscode;
+    if (previewStop) previewStop.hidden = !(data.can_preview && lastPreviewKind === "dynamic" && lastPreviewRunning);
     if (previewLink) {
-        if (data.can_preview && lastPreviewPath) {
+        const showLink = data.can_preview && lastPreviewPath && (lastPreviewKind !== "dynamic" || lastPreviewRunning);
+        if (showLink) {
             previewLink.href = lastPreviewPath;
             previewLink.hidden = false;
         } else {
@@ -3977,10 +4049,35 @@ byId("vscode-open").addEventListener("click", async () => {
     }
 });
 
-byId("preview-open").addEventListener("click", () => {
+byId("preview-open").addEventListener("click", async () => {
     const projectId = picker.value;
     if (!projectId) return;
     const url = lastPreviewPath || ("/preview/" + encodeURIComponent(projectId) + "/");
+    if (lastPreviewKind === "dynamic" && !lastPreviewRunning) {
+        const btn = byId("preview-open");
+        btn.disabled = true;
+        byId("run-feedback").textContent = "Startar appen i isolerad sandlåda… (kan ta 10–25 s första gången)";
+        try {
+            const res = await postJSON("/api/preview/start", {project: projectId}, "Förhandsvisningen kunde inte startas.");
+            const openUrl = res.url || url;
+            lastPreviewPath = openUrl;
+            lastPreviewRunning = true;
+            btn.textContent = "Öppna appen";
+            const link = byId("preview-link");
+            if (link) { link.href = openUrl; link.hidden = false; }
+            const stopBtn = byId("preview-stop");
+            if (stopBtn) stopBtn.hidden = false;
+            byId("run-feedback").textContent = "Appen kör i sandlådan.";
+            const win = window.open(openUrl, "_blank", "noopener");
+            showToast(win ? "Appen startad och öppnad i ny flik." : "Appen är igång – klicka på 'Öppna förhandsvisning ↗' för att öppna.");
+        } catch (err) {
+            byId("run-feedback").textContent = err.message;
+            showToast(err.message);
+        } finally {
+            btn.disabled = false;
+        }
+        return;
+    }
     const link = byId("preview-link");
     if (link) {
         link.href = url;
@@ -3988,6 +4085,26 @@ byId("preview-open").addEventListener("click", () => {
     }
     const win = window.open(url, "_blank", "noopener");
     showToast(win ? "Förhandsvisning öppnad i ny flik." : "Förhandsvisning klar – klicka på länken för att öppna.");
+});
+
+byId("preview-stop").addEventListener("click", async () => {
+    const projectId = picker.value;
+    if (!projectId) return;
+    const btn = byId("preview-stop");
+    btn.disabled = true;
+    try {
+        const res = await postJSON("/api/preview/stop", {project: projectId}, "Kunde inte stoppa förhandsvisningen.");
+        lastPreviewRunning = false;
+        btn.hidden = true;
+        byId("preview-link").hidden = true;
+        byId("preview-open").textContent = "Provkör appen";
+        byId("run-feedback").textContent = "";
+        showToast(res.message || "Förhandsvisningen stoppades.");
+    } catch (err) {
+        showToast(err.message);
+    } finally {
+        btn.disabled = false;
+    }
 });
 
 let remoteDetectedHost = "";
@@ -4752,6 +4869,9 @@ function changeProject() {
     liveAlerts = [];
     activeCallsSnapshot = [];
     lastPreviewPath = "";
+    lastPreviewKind = "";
+    lastPreviewRunning = false;
+    if (byId("preview-stop")) byId("preview-stop").hidden = true;
     renderActiveCallsStrip();
     if (byId("live-feed-details")) byId("live-feed-details").hidden = true;
     if (selected && !resolvedIds.has(selected)) resolvedIds.set(selected, new Set());
@@ -5736,9 +5856,40 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
 
-    def _serve_preview(self, raw_url_path: str, send_body: bool = True):
-        """Serve static web preview on the main UI port so mobile access via Tailscale works without a second port."""
-        # raw_url_path begins with "/preview/"
+    def _referer_from_preview(self) -> bool:
+        for ref in self.headers.get_all("Referer", []):
+            if urlsplit(ref).path.startswith("/preview/"):
+                return True
+        return False
+
+    def _client_origin(self) -> str:
+        hosts = self.headers.get_all("Host", [])
+        if len(hosts) != 1:
+            return ""
+        host = hosts[0]
+        if host.startswith(("127.0.0.1:", "localhost:")) or host in ("127.0.0.1", "localhost"):
+            return "http://" + host
+        return "https://" + host
+
+    def _preview_origin_ok(self) -> bool:
+        if not self._local_host():
+            return False
+        origins = self.headers.get_all("Origin", [])
+        return not origins or (len(origins) == 1 and origins[0] in self.server.local_origins)
+
+    def _read_preview_body(self) -> bytes:
+        lengths = self.headers.get_all("Content-Length", [])
+        if not lengths:
+            return b""
+        if len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0]) or "Transfer-Encoding" in self.headers:
+            raise _HttpError(400, _INVALID_REQUEST)
+        length = int(lengths[0].lstrip("0") or "0")
+        if length > 2 * 1024 * 1024:
+            raise _HttpError(413, "För stor begäran.")
+        return self.rfile.read(length) if length else b""
+
+    def _serve_preview(self, raw_url_path: str, query: str = "", method: str = "GET", req_body: bytes = b""):
+        """Serve static or isolated dynamic Podman app preview on /preview/<project_id>/..."""
         rest = raw_url_path[len("/preview/"):]
         if not rest or "\0" in rest:
             self._error(400, _INVALID_REQUEST)
@@ -5749,20 +5900,59 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self._error(403, "forbidden")
             return
         try:
-            root, _ = _resolve_project(self.server, pid)
+            root, cfg = _resolve_project(self.server, pid)
         except _HttpError as err:
             self._error(err.status, err.message)
+            return
+        prefix = f"/preview/{pid_raw}"
+        if not sep:
+            self.send_response(302)
+            self.send_header("Location", f"{prefix}/")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if method in ("GET", "HEAD") and tail_raw == preview.PROXY_SHIM_NAME:
+            data = preview.PROXY_SHIM_JS
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            if method != "HEAD":
+                self.wfile.write(data)
+            return
+
+        # Dynamic preview (isolated Podman/Docker container proxied on same port)
+        if _use_dynamic_preview(root, cfg):
+            sess = self.server._dyn_previews.get_session(pid) if hasattr(self.server, "_dyn_previews") else None
+            if sess is None:
+                msg = ("<!doctype html><html lang='sv'><meta charset='utf-8'><title>Förhandsvisning</title>"
+                       "<body style='font-family:system-ui,sans-serif;padding:2rem;max-width:36rem;'>"
+                       "<h2>Appen kör inte just nu</h2>"
+                       "<p>Gå tillbaka till AI Studio och klicka på <strong>Provkör appen</strong> för att starta appen i sandlådan.</p>"
+                       "</body></html>").encode("utf-8")
+                self._send(503, "text/html; charset=utf-8", msg)
+                return
+            status, hdrs, body = preview.proxy_http_request(
+                sess, prefix, method, tail_raw, query, self.headers, req_body, self._client_origin(),
+            )
+            self.send_response(status)
+            for k, v in hdrs:
+                self.send_header(k, v)
+            self.end_headers()
+            if method != "HEAD":
+                self.wfile.write(body)
+            return
+
+        # Static preview (GET/HEAD only, strict confinement)
+        if method not in ("GET", "HEAD"):
+            self._error(405, "Metoden stöds inte.")
             return
         web_root = _preview_web_root(root)
         if web_root is None:
             self._error(404, "Projektet saknar en index.html att förhandsvisa.")
-            return
-        if not sep:
-            self.send_response(302)
-            self.send_header("Location", f"/preview/{pid_raw}/")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", "0")
-            self.end_headers()
             return
         rel = unquote(tail_raw)
         if "\0" in rel:
@@ -5803,10 +5993,29 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "same-origin")
+        origin = self._client_origin()
+        if origin:
+            self.send_header("Content-Security-Policy", preview.build_preview_csp(origin, prefix))
         self.end_headers()
-        if send_body:
+        if method != "HEAD":
             self.wfile.write(data)
+
+    def _dispatch_preview_write(self, method: str):
+        target = urlsplit(self.path)
+        if not (target.path.startswith("/preview/") and not target.netloc and not target.scheme):
+            self._error(405, "Metoden stöds inte.")
+            return
+        if not self._preview_origin_ok():
+            self._error(403, "forbidden")
+            return
+        try:
+            body = self._read_preview_body()
+        except _HttpError as err:
+            self._error(err.status, err.message)
+            return
+        self._serve_preview(target.path, target.query, method=method, req_body=body)
 
     def do_HEAD(self):
         if not self._local_host():
@@ -5814,7 +6023,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return
         target = urlsplit(self.path)
         if target.path.startswith("/preview/") and not target.netloc and not target.scheme:
-            self._serve_preview(target.path, send_body=False)
+            self._serve_preview(target.path, target.query, method="HEAD")
             return
         self._error(405, "Metoden stöds inte.")
 
@@ -5825,7 +6034,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         try:
             target = urlsplit(self.path)
             if target.path.startswith("/preview/") and not target.netloc and not target.scheme:
-                self._serve_preview(target.path, send_body=True)
+                self._serve_preview(target.path, target.query, method="GET")
+                return
+            if self._referer_from_preview():
+                self._error(403, "forbidden")
                 return
             if target.path == "/api/events" and not target.netloc and not target.scheme:
                 self._serve_sse(target.query)
@@ -5846,10 +6058,23 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self._json(*response)
 
     def do_POST(self):
-        if not self._authorized_post():
+        target = urlsplit(self.path)
+        if target.path.startswith("/preview/") and not target.netloc and not target.scheme:
+            self._dispatch_preview_write("POST")
+            return
+        if self._referer_from_preview() or not self._authorized_post():
             self._error(403, "forbidden")
             return
         self._post_api()
+
+    def do_PUT(self):
+        self._dispatch_preview_write("PUT")
+
+    def do_PATCH(self):
+        self._dispatch_preview_write("PATCH")
+
+    def do_DELETE(self):
+        self._dispatch_preview_write("DELETE")
 
     def _post_api(self):
         handler = POST_ROUTES.get(self.path.partition("?")[0])
@@ -5900,11 +6125,14 @@ class _ThreadingServer(http.server.ThreadingHTTPServer):
         self._stop_event = threading.Event()
         self._preview_lock = threading.Lock()
         self._preview_servers = {}
+        self._dyn_previews = preview.DynamicPreviewManager()
         self._gh_auth = github.AuthFlow()
         super().__init__(*args, **kwargs)
 
     def _close_previews(self):
         self._gh_auth.cancel()
+        if hasattr(self, "_dyn_previews"):
+            self._dyn_previews.close_all()
         with self._preview_lock:
             entries = list(self._preview_servers.values())
             self._preview_servers.clear()

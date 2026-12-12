@@ -108,7 +108,7 @@ class WebUIPostTests(unittest.TestCase):
             "/api/answer", "/api/roles/mode", "/api/roles/set", "/api/roles/negotiate",
             "/api/chat", "/api/goal", "/api/spark",
             "/api/workspace", "/api/projects/open", "/api/projects/import", "/api/run/start", "/api/run/stop",
-            "/api/task/note", "/api/preview/start", "/api/brief", "/api/editor/open",
+            "/api/task/note", "/api/preview/start", "/api/preview/stop", "/api/brief", "/api/editor/open",
             "/api/remote/config", "/api/notify/test",
             "/api/roles/models", "/api/local",
             "/api/github/connect", "/api/github/sync", "/api/github/push", "/api/github/pr",
@@ -264,7 +264,7 @@ class WebUIPostTests(unittest.TestCase):
             "/api/answer", "/api/roles/mode", "/api/roles/set", "/api/roles/negotiate",
             "/api/chat", "/api/goal", "/api/spark",
             "/api/workspace", "/api/projects/open", "/api/projects/import", "/api/run/start", "/api/run/stop",
-            "/api/task/note", "/api/preview/start", "/api/brief", "/api/editor/open",
+            "/api/task/note", "/api/preview/start", "/api/preview/stop", "/api/brief", "/api/editor/open",
             "/api/remote/config", "/api/notify/test",
             "/api/roles/models", "/api/local",
             "/api/github/connect", "/api/github/sync", "/api/github/push", "/api/github/pr",
@@ -2324,7 +2324,7 @@ class WebUIServerTests(unittest.TestCase):
     def test_version(self):
         from aistudio import common
         ver_file = ROOT / "VERSION"
-        self.assertEqual(ver_file.read_text(encoding="utf-8").strip() if ver_file.is_file() else common.VERSION, "1.1.1")
+        self.assertEqual(ver_file.read_text(encoding="utf-8").strip() if ver_file.is_file() else common.VERSION, "1.2.0")
 
 
 class WebUIPreviewRedactionIndependentTests(unittest.TestCase):
