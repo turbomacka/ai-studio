@@ -1,0 +1,10 @@
+AI Studio
+Copyright 2026 Marcus Strömbäck Hjärne
+
+AI Studio continues teamkit (ai-team-kit v1.1), written in this project.
+
+Ideas adopted from Orkestra (https://github.com/andyyaro/orkestra, Apache License 2.0).
+No Orkestra code is included. The ideas are:
+  - the gate binding check: break a source file and require the verification gate to fail
+  - redaction of credential-shaped strings in logs and reports
+  - "agy models" as an authentication probe that spends no model quota

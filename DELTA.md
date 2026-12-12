@@ -1,0 +1,25 @@
+# Arkitekturdelta för AI Studio 0.1
+
+Dokumentet beskriver vad den byggda versionen preciserar eller tillför i förhållande till den godkända syntesen. Allt övrigt följer syntesen.
+
+## Beslut fattade inom mandatet
+
+1. **Motor.** AI Studio bygger vidare på teamkit. Orkestra underkändes i förkontrollen på sex obligatoriska krav efter en statisk granskning. Tre av dess idéer används och anges i NOTICE.
+2. **Agenterna kör aldrig kod.** Claude körs i läget `--restricted` med enbart filverktyg. Codex körs med skalverktygen avstängda. Antigravity körs i lägena accept-edits och plan. All kod körs i kontrollsandlådan.
+3. **Kontrollsandlåda i tre nivåer.** Podman, Docker eller Linux-namnrymder via unshare. Hemkatalogen, /run, /mnt och de temporära katalogerna döljs, nätet är avstängt och miljön är tom. Saknas sandlåda vägrar motorn obevakad körning.
+4. **Betrodd verifiering.** Kandidaten hämtas som exakt commit med git archive. Skyddade filer och verifieringskommandon hämtas från målets planlås, som utgör den versionslåsta referensen. Grenen dev får förtroende genom verifiering av varje enskild commit.
+5. **Beroenden.** Ett separat förberedelsesteg installerar projektets beroenden i sandlådan före kontrollerna och använder kandidatens egna låsfiler. Steget får nät när projektet anger det (beslut D7). Kontrollerna körs alltid utan nät.
+6. **Utgångsgrind.** Innan ett mål planeras verifieras dev mot den betrodda referensen. Ett trasigt utgångsläge ger en fråga till dig och kostar inga agentanrop.
+7. **Tillstånd och budget.** Varje projekt har en SQLite-databas utanför förrådet. En gemensam liggare på användarnivå håller kvoter, körstatistik och observationer. Anrop debiteras i förväg, avbrutna anrop återbetalas aldrig och omplanering använder målets ursprungliga budget.
+8. **Motorns skydd.** Motorn installeras som zipapp med manifest och körs med `python3 -I`. En ändrad motor stoppar körningen. Nya versioner aktiveras enbart från en släppt och taggad version, och en ändrad säkerhetspolicy kräver ditt godkännande. `aistudio rollback` återställer föregående version.
+9. **Uppdaterade agentverktyg.** När ett agentverktyg har bytt version kör motorn isoleringsproven på nytt innan verktyget arbetar obevakat.
+10. **Mandat.** Besluten D1 till D3 och D6 registreras uttryckligen med `aistudio mandate`. Ett agentverktyg arbetar obevakat först när ditt beslut finns registrerat. Utan D6 väntar varje släpp på ditt svar.
+11. **Drift.** `aistudio run-all` håller teamen igång, startar om dem efter krascher och byter till en nyaktiverad motor när pågående steg är klart. I Windows startar en genväg i Autostart-mappen den vid inloggning.
+12. **Windows.** WSL2 med Ubuntu 24.04. Sandlådan byggs med unshare eller podman inuti WSL, vilket håller Docker-socketen utanför. Docker Desktop är valfritt.
+13. **Organisationsminne.** Observationer och körstatistik registreras automatiskt i liggaren och når aldrig en prompt. Verifierade mönster följer med motorn och granskas av testsviten. Bindande regler ligger i motorn och ändras genom en ny version.
+
+## Avgränsningar i version 0.1
+
+* Produktflöden körs som kommandon i sandlådan. Playwright och visuell granskning står först i teamets backlogg.
+* Varje projekt arbetar med en uppgift i taget. Flera projekt kan arbeta samtidigt.
+* Beroenden installeras på nytt vid varje verifiering. En cache per låsfil står i backloggen.
