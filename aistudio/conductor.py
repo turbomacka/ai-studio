@@ -792,12 +792,23 @@ class Conductor:
                         self.say(f"  {r}->{neg['primary'][r]}: {neg['motivations'].get(r, '')[:140]}")
                 elif neg.get("status") in ("skipped", "failed"):
                     self.say(f"{g['id']} role negotiation {neg['status']}: {neg.get('reason', '')}; using current order")
+            answered_qs = [
+                q for q in self.store.questions("answered")
+                if q.get("goal") == g["id"] and not q.get("task") and (q.get("answer") or "").strip()
+            ]
+            answers_text = "\n".join(
+                f"- {q['id']}: {(q.get('body') or {}).get('description') or q.get('kind')}\n"
+                f"  Answer: {q['answer']}"
+                for q in answered_qs[-6:]
+            )
+            ans_tag = f":a{len(answered_qs)}" if answered_qs else ""
             issues, plan, lead = "", None, g.get("lead")
             for rnd in range(2):
                 res, why, agent = self.run_role(
                     "plan", lambda a: prompts.plan(g, vision, reqs, existing, max_tasks, issues,
-                                                   skill_catalog=catalog, skills_text=plan_skills),
-                    work, False, g["id"], None, f"plan:{g['id']}:{rnd}", prefer=lead, schema=prompts.PLAN_SCHEMA)
+                                                   skill_catalog=catalog, skills_text=plan_skills,
+                                                   answers=answers_text),
+                    work, False, g["id"], None, f"plan:{g['id']}:{rnd}{ans_tag}", prefer=lead, schema=prompts.PLAN_SCHEMA)
                 if not res:
                     return f"no plan: {why}"
                 if lead and agent != lead:
@@ -815,7 +826,7 @@ class Conductor:
                              within_mandate=False, reversible=False, goal=g["id"])
                     return "waiting for an answer to the planner's questions"
                 rv, why, _ = self.run_role("plan_review", lambda a: prompts.plan_review(g, plan, reqs), work, False,
-                                           g["id"], None, f"plan_review:{g['id']}:{rnd}", exclude={agent},
+                                           g["id"], None, f"plan_review:{g['id']}:{rnd}{ans_tag}", exclude={agent},
                                            schema=prompts.PLAN_REVIEW_SCHEMA)
                 if not rv:
                     return f"no independent plan review: {why}"

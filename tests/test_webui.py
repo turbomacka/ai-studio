@@ -105,7 +105,7 @@ def json_headers(body):
 class WebUIPostTests(unittest.TestCase):
     def test_csrf_matrix_rejects_before_dispatch_on_all_post_routes(self):
         routes = (
-            "/api/answer", "/api/roles/mode", "/api/roles/set", "/api/roles/negotiate",
+            "/api/answer", "/api/answer/reply", "/api/roles/mode", "/api/roles/set", "/api/roles/negotiate",
             "/api/chat", "/api/goal", "/api/spark",
             "/api/workspace", "/api/projects/open", "/api/projects/import", "/api/run/start", "/api/run/stop",
             "/api/task/note", "/api/preview/start", "/api/preview/stop", "/api/brief", "/api/editor/open",
@@ -261,7 +261,7 @@ class WebUIPostTests(unittest.TestCase):
 
     def test_routes_return_404_before_reading_the_body(self):
         self.assertEqual(set(webui.POST_ROUTES), {
-            "/api/answer", "/api/roles/mode", "/api/roles/set", "/api/roles/negotiate",
+            "/api/answer", "/api/answer/reply", "/api/roles/mode", "/api/roles/set", "/api/roles/negotiate",
             "/api/chat", "/api/goal", "/api/spark",
             "/api/workspace", "/api/projects/open", "/api/projects/import", "/api/run/start", "/api/run/stop",
             "/api/task/note", "/api/preview/start", "/api/preview/stop", "/api/brief", "/api/editor/open",
@@ -2324,7 +2324,7 @@ class WebUIServerTests(unittest.TestCase):
     def test_version(self):
         from aistudio import common
         ver_file = ROOT / "VERSION"
-        self.assertEqual(ver_file.read_text(encoding="utf-8").strip() if ver_file.is_file() else common.VERSION, "1.2.2")
+        self.assertEqual(ver_file.read_text(encoding="utf-8").strip() if ver_file.is_file() else common.VERSION, "1.2.3")
 
 
 class WebUIPreviewRedactionIndependentTests(unittest.TestCase):

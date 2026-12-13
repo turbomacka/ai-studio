@@ -113,7 +113,7 @@ PLAN_SCHEMA = {
 
 
 def plan(goal: dict, vision: str, requirements: str, existing: str, max_tasks: int, issues: str = "",
-         skill_catalog: str = "", skills_text: str = "") -> str:
+         skill_catalog: str = "", skills_text: str = "", answers: str = "") -> str:
     parts = [header("plan", "", goal["id"]),
              f"You are the PRODUCT LEAD for goal {goal['id']}. Turn the order below into verifiable criteria and",
              f"at most {max_tasks} small tasks. Keep each task focused so its diff stays well under 800 lines "
@@ -134,6 +134,9 @@ def plan(goal: dict, vision: str, requirements: str, existing: str, max_tasks: i
              "", "Order from the product owner:", goal["title"], "", "Vision:", vision or "(none yet)", "",
              "Protected product requirements:", requirements or "(none yet)", "",
              "Tasks already locked in earlier goals:", existing or "(none)"]
+    if answers:
+        parts += ["", "Product owner's answers to earlier planning questions (authoritative — apply them and do NOT re-ask):",
+                  answers]
     if skill_catalog:
         parts += ["", "Available trusted skills (optional: put at most 3 matching skill IDs in each task's skills array):",
                   skill_catalog]

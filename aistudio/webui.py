@@ -61,7 +61,17 @@ PUBLIC_FIELDS = {
     "error": {"ok": bool, "error": str},
     "/api/projects": {"ok": bool, "projects": [_PROJECT], "empty": bool, "message": str},
     "/api/inbox": {"ok": bool, "items": [{"id": str, "kind": str, "title": str, "text": str}]},
+    "/api/inbox/details": {
+        "ok": bool,
+        "items": [{
+            "id": str, "kind": str, "goal": str, "task": str, "goal_title": str,
+            "title": str, "text": str, "consequence": str, "continues": str,
+            "recommendation": str, "accept_help": str, "dismiss_help": str,
+            "needs_text": bool,
+        }],
+    },
     "/api/answer": {"ok": bool, "message": str},
+    "/api/answer/reply": {"ok": bool, "message": str},
     "/api/chat": {
         "ok": bool, "agent": str, "reply": str, "error": str,
         "proposal": {"title": str, "text": str, "why": str},
@@ -1099,6 +1109,85 @@ def _state_signature(cfg: dict) -> str:
         store.close()
 
 
+_INBOX_HELP = {
+    "release": (
+        False,
+        "Släpper den verifierade versionen till main.",
+        "Avvaktar – inget släpps till main ännu.",
+    ),
+    "ideation": (
+        False,
+        "Lägger till förslaget som ett nytt mål i kön.",
+        "Avfärdar idén (inget mål skapas).",
+    ),
+    "audit": (
+        False,
+        "Lägger till en rättningsuppgift som ett nytt mål i kön.",
+        "Avfärdar granskningsfyndet (inget ändras).",
+    ),
+    "plan_approval": (
+        False,
+        "Godkänner planen så att teamet kan börja bygga.",
+        "Pausar målet så att du kan ändra eller formulera om det.",
+    ),
+    "budget": (
+        True,
+        "Höjer budgeten för målet/uppgiften och återupptar bygget.",
+        "Avbryter utan att höja budgeten.",
+    ),
+    "replan": (
+        True,
+        "Ger målet en extra omplanering och återupptar bygget.",
+        "Avstår extra omplanering.",
+    ),
+    "defects": (
+        True,
+        "Ger målet en extra rättningsrunda för produktfynden.",
+        "Stänger frågan utan ny rättningsrunda.",
+    ),
+}
+_INBOX_HELP_DEFAULT = (
+    True,
+    "Svarar med standardrekommendationen och återupptar arbetet.",
+    "Stänger frågan utan eget svar – skriv hellre ett tydligt svar ovan eller fråga Rådgivaren.",
+)
+
+
+def _inbox_details(cfg):
+    store = open_store(cfg["id"])
+    try:
+        questions = store.questions("open")
+        goals_by_id = {g["id"]: str(g.get("title") or "") for g in store.goals()}
+    finally:
+        store.close()
+    items = []
+    for question in questions:
+        body = question.get("body")
+        if not isinstance(body, dict):
+            body = {}
+        kind = str(question.get("kind") or "")
+        gid = str(question.get("goal") or "")
+        tid = str(question.get("task") or "")
+        needs_text, accept_help, dismiss_help = _INBOX_HELP.get(kind, _INBOX_HELP_DEFAULT)
+        items.append({
+            "id": str(question["id"]),
+            "kind": kind,
+            "goal": gid,
+            "task": tid,
+            "goal_title": goals_by_id.get(gid, ""),
+            "title": str(body.get("title") or _QUESTION_TITLES.get(kind, "Fråga")),
+            "text": str(body.get("description") or body.get("goal_text")
+                        or question.get("recommendation") or ""),
+            "consequence": str(body.get("consequence") or ""),
+            "continues": str(body.get("continues") or ""),
+            "recommendation": str(question.get("recommendation") or ""),
+            "accept_help": accept_help,
+            "dismiss_help": dismiss_help,
+            "needs_text": needs_text,
+        })
+    return {"ok": True, "items": items}
+
+
 def _inbox(cfg):
     store = open_store(cfg["id"])
     try:
@@ -1174,6 +1263,23 @@ def _answer(server, body):
 
 
 _answer.fail_message = "Frågan kunde inte besvaras."
+
+
+def _answer_reply(server, body):
+    qid = body.get("id", body.get("qid"))
+    text = body.get("text")
+    if "id" in body and "qid" in body and body["id"] != body["qid"]:
+        raise _HttpError(400, _INVALID_REQUEST)
+    if not isinstance(qid, str) or not 1 <= len(qid) <= 64:
+        raise _HttpError(400, _INVALID_REQUEST)
+    if not isinstance(text, str) or not text.strip() or len(text) > 4000:
+        raise _HttpError(400, _INVALID_REQUEST)
+    root, _ = _resolve_project(server, body.get("project"))
+    message = project.answer(root, qid, text.strip(), accept=False, apply_release=False)
+    return 200, "/api/answer/reply", {"ok": True, "message": message}
+
+
+_answer_reply.fail_message = "Frågan kunde inte besvaras."
 
 
 def _roles_payload(root):
@@ -1853,6 +1959,7 @@ def _preview_stop(server, body):
 
 POST_ROUTES = {
     "/api/answer": _answer,
+    "/api/answer/reply": _answer_reply,
     "/api/roles/mode": _roles_mode,
     "/api/roles/set": _roles_set,
     "/api/roles/negotiate": _roles_negotiate,
@@ -2983,13 +3090,20 @@ fieldset label.check { display: flex; }
 }
 .chip-btn:hover { border-color: var(--accent); color: var(--accent); }
 
-#inbox-items { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.75rem; }
+#inbox-items { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.85rem; }
 #inbox-items li {
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: var(--radius);
-    padding: 1rem 1.1rem;
+    padding: 1.05rem 1.15rem;
     box-shadow: var(--shadow-sm);
+}
+.inbox-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.45rem;
+    margin-bottom: 0.4rem;
 }
 .item-kind {
     display: inline-block;
@@ -3001,11 +3115,72 @@ fieldset label.check { display: flex; }
     border-radius: 999px;
     background: var(--surface-2);
     color: var(--muted);
-    margin-bottom: 0.4rem;
+}
+.inbox-ref {
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
 }
 .item-kind[data-kind="release"] { background: var(--run-soft); color: var(--run-bg); }
 .item-kind[data-kind="ideation"] { background: var(--info-soft); color: var(--info-text); }
-.item-kind[data-kind="defects"], .item-kind[data-kind="domain"] { background: var(--warn-bg); color: var(--warn-text); }
+.item-kind[data-kind="defects"], .item-kind[data-kind="domain"], .item-kind[data-kind="env"] {
+    background: var(--warn-bg); color: var(--warn-text);
+}
+.inbox-text {
+    white-space: pre-wrap;
+    margin: 0.35rem 0 0.75rem;
+    line-height: 1.55;
+}
+.inbox-meta-box {
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 0.65rem 0.85rem;
+    margin: 0 0 0.8rem;
+    font-size: 0.88rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.32rem;
+}
+.inbox-meta-box p { margin: 0; font-size: 0.88rem; }
+.inbox-meta-box strong { color: var(--text); }
+.inbox-choices {
+    border-top: 1px solid var(--border);
+    padding-top: 0.4rem;
+    margin-top: 0.2rem;
+    color: var(--muted);
+    font-size: 0.84rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.2rem;
+}
+.inbox-reply-box {
+    margin: 0 0 0.85rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+}
+.inbox-reply-box label {
+    font-size: 0.86rem;
+    font-weight: 600;
+    color: var(--text);
+}
+.inbox-reply-input {
+    width: 100%;
+    min-height: 4.5rem;
+    resize: vertical;
+    font: inherit;
+    padding: 0.5rem 0.65rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--bg);
+    color: var(--text);
+}
+.inbox-reply-input:focus {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+}
 
 .actions { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
 .approve { color: var(--accent); border-color: var(--accent); font-weight: 650; }
@@ -3735,7 +3910,10 @@ Ladda textfil till Vision (.md/.txt)
 <template id="goal-row"><tr data-testid="goal-row" data-id=""><td></td><td data-testid="task-status"></td></tr></template>
 <template id="task-row"><tr data-testid="task-row" data-id=""><td></td><td data-testid="task-status"></td></tr></template>
 <template id="inbox-item"><li data-testid="inbox-item-">
-<span class="item-kind"></span><h3></h3><p></p>
+<div class="inbox-head"><span class="item-kind"></span><span class="inbox-ref"></span></div>
+<h3></h3><p class="inbox-text"></p>
+<div class="inbox-meta-box" hidden></div>
+<div class="inbox-reply-box" hidden></div>
 <div class="actions">
 <button type="button" class="approve" data-testid="approve-">Godkänn</button>
 <button type="button" data-testid="dismiss-">Avfärda</button>
@@ -3767,6 +3945,7 @@ let refreshPending = false;
 let refreshTimer;
 const resolvedIds = new Map();
 const answering = new Set();
+const inboxDrafts = new Map();
 let inboxItems;
 let inboxSignature;
 const teamControls = byId("team-controls");
@@ -4202,6 +4381,27 @@ function updateDecisionsBanner(items) {
     updateAttentionUI();
 }
 
+function discussInAdvisor(projectId, item) {
+    showView("advisor");
+    if (projectId && project.value !== projectId) {
+        project.value = projectId;
+        resetChat();
+    }
+    const refParts = [item.id, item.goal, item.task].filter(Boolean).join(" · ");
+    const lines = [
+        "Hjälp mig förstå och besluta kring " + refParts + " (" + item.title + "):",
+        "",
+        item.text || "(ingen beskrivning)",
+    ];
+    if (item.consequence) lines.push("", "Konsekvens: " + item.consequence);
+    if (item.recommendation) lines.push("Rekommendation i inkorgen: " + item.recommendation);
+    lines.push("", "Vad innebär alternativen här, och vad rekommenderar du att jag svarar?");
+    message.value = lines.join("\n");
+    message.style.height = "auto";
+    message.style.height = Math.min(message.scrollHeight, 176) + "px";
+    message.focus();
+}
+
 function renderInbox(data, projectId) {
     inboxItems = data;
     const items = data.items.filter(item => !resolvedIds.get(projectId).has(item.id));
@@ -4214,15 +4414,60 @@ function renderInbox(data, projectId) {
     empty.textContent = "Det finns inga öppna frågor. Nya frågor visas här när projektet behöver ett beslut.";
     const list = byId("inbox-items");
     list.replaceChildren();
-    const kinds = {release: "Release", ideation: "Idéförslag", audit: "Granskningsfynd", domain: "Beslut", defects: "Kvalitetsfynd"};
+    const kinds = {
+        release: "Release", ideation: "Idéförslag", audit: "Granskningsfynd",
+        domain: "Beslut", defects: "Kvalitetsfynd", env: "Miljö",
+        budget: "Budget", replan: "Omplanering", plan_approval: "Plangranskning", login: "Inloggning",
+    };
     for (const item of items) {
         const entry = byId("inbox-item").content.firstElementChild.cloneNode(true);
         entry.dataset.testid = "inbox-item-" + item.id;
         const kindSpan = entry.querySelector(".item-kind");
         kindSpan.textContent = kinds[item.kind] || item.kind;
         kindSpan.dataset.kind = item.kind;
+        const refSpan = entry.querySelector(".inbox-ref");
+        const refs = [item.id, item.goal, item.task].filter(Boolean);
+        refSpan.textContent = refs.join(" · ");
+        if (item.goal_title) refSpan.title = item.goal_title;
         entry.querySelector("h3").textContent = item.title;
-        entry.querySelector("p").textContent = item.text;
+        entry.querySelector(".inbox-text").textContent = item.text;
+
+        const metaBox = entry.querySelector(".inbox-meta-box");
+        const hasMeta = Boolean(item.consequence || item.recommendation || item.accept_help || item.dismiss_help);
+        if (hasMeta) {
+            metaBox.hidden = false;
+            const addMetaLine = (label, val) => {
+                if (!val) return;
+                const p = document.createElement("p");
+                const b = document.createElement("strong");
+                b.textContent = label + ": ";
+                p.append(b, document.createTextNode(val));
+                metaBox.append(p);
+            };
+            if (item.goal_title) addMetaLine("Gäller mål", item.goal_title);
+            addMetaLine("Vad händer nu", item.consequence);
+            addMetaLine("Rekommendation", item.recommendation);
+            if (item.accept_help || item.dismiss_help) {
+                const choices = document.createElement("div");
+                choices.className = "inbox-choices";
+                if (item.accept_help) {
+                    const p = document.createElement("p");
+                    const b = document.createElement("strong");
+                    b.textContent = "Godkänn → ";
+                    p.append(b, document.createTextNode(item.accept_help));
+                    choices.append(p);
+                }
+                if (item.dismiss_help) {
+                    const p = document.createElement("p");
+                    const b = document.createElement("strong");
+                    b.textContent = "Avfärda → ";
+                    p.append(b, document.createTextNode(item.dismiss_help));
+                    choices.append(p);
+                }
+                metaBox.append(choices);
+            }
+        }
+
         for (const button of entry.querySelectorAll("button")) {
             const accept = button.dataset.testid === "approve-";
             button.dataset.testid += item.id;
@@ -4230,12 +4475,79 @@ function renderInbox(data, projectId) {
             button.disabled = answering.has(projectId);
             button.addEventListener("click", () => answerItem(projectId, item.id, accept));
         }
+
+        const replyBox = entry.querySelector(".inbox-reply-box");
+        if (item.needs_text) {
+            replyBox.hidden = false;
+            const draftKey = projectId + ":" + item.id;
+            const inputId = "inbox-reply-" + item.id;
+            const lbl = document.createElement("label");
+            lbl.setAttribute("for", inputId);
+            lbl.textContent = "Skriv ditt svar eller beslut till teamet";
+            const ta = document.createElement("textarea");
+            ta.id = inputId;
+            ta.className = "inbox-reply-input";
+            ta.maxLength = 4000;
+            ta.placeholder = "T.ex. hur teamet ska lösa frågan, vilken väg som gäller eller vad som ska hoppas över…";
+            ta.value = inboxDrafts.get(draftKey) || "";
+            ta.addEventListener("input", () => inboxDrafts.set(draftKey, ta.value));
+            const replyActions = document.createElement("div");
+            replyActions.className = "actions";
+            const sendBtn = document.createElement("button");
+            sendBtn.type = "button";
+            sendBtn.className = "btn-run";
+            sendBtn.dataset.testid = "reply-" + item.id;
+            sendBtn.textContent = "Skicka svar";
+            sendBtn.disabled = answering.has(projectId);
+            sendBtn.addEventListener("click", () => answerItemReply(projectId, item.id, ta.value));
+            replyActions.append(sendBtn);
+            replyBox.append(lbl, ta, replyActions);
+        }
+
+        const discussBtn = document.createElement("button");
+        discussBtn.type = "button";
+        discussBtn.className = "btn-soft inbox-discuss";
+        discussBtn.dataset.testid = "discuss-" + item.id;
+        discussBtn.textContent = "Diskutera i Rådgivaren";
+        discussBtn.addEventListener("click", () => discussInAdvisor(projectId, item));
+        entry.querySelector(".actions").append(discussBtn);
+
         list.append(entry);
     }
 }
 
 function disableInboxButtons(disabled) {
     for (const button of byId("inbox-items").querySelectorAll("button")) button.disabled = disabled;
+}
+
+async function answerItemReply(projectId, id, rawText) {
+    const text = (rawText || "").trim();
+    const notice = byId("inbox-status");
+    if (!text) {
+        notice.textContent = "Skriv ett svar innan du skickar.";
+        return;
+    }
+    if (projectId !== picker.value || answering.has(projectId) || resolvedIds.get(projectId).has(id)) return;
+    answering.add(projectId);
+    disableInboxButtons(true);
+    notice.textContent = "Skickar ditt svar…";
+    try {
+        const res = await postJSON("/api/answer/reply", {project: projectId, id, text},
+            "Svaret kunde inte sparas. Försök igen.");
+        inboxDrafts.delete(projectId + ":" + id);
+        resolvedIds.get(projectId).add(id);
+        if (projectId === picker.value) {
+            if (inboxItems) renderInbox(inboxItems, projectId);
+            notice.textContent = "Ditt svar har sparats och teamet kan fortsätta.";
+            showToast(res.message || notice.textContent);
+        }
+        requestRefresh("mutation");
+    } catch (error) {
+        if (projectId === picker.value) notice.textContent = error.message;
+    } finally {
+        answering.delete(projectId);
+        if (projectId === picker.value) disableInboxButtons(false);
+    }
 }
 
 async function answerItem(projectId, id, accept) {
@@ -4972,15 +5284,25 @@ async function requestRefresh(reason) {
     try {
         const query = "?project=" + encodeURIComponent(projectId);
         const options = {signal: controller.signal};
-        const [overview, inbox, live] = await Promise.allSettled([
+        const [overview, inbox, live, inboxDetails] = await Promise.allSettled([
             fetchJSON("/api/overview" + query, options, "Översikten kunde inte läsas. Försök igen."),
             fetchJSON("/api/inbox" + query, options, "Inkorgen kunde inte läsas. Försök igen."),
-            fetchJSON("/api/live" + query, options, "Aktivitetsdata kunde inte läsas.")
+            fetchJSON("/api/live" + query, options, "Aktivitetsdata kunde inte läsas."),
+            fetchJSON("/api/inbox/details" + query, options, "")
         ]);
         if (!isCurrent()) return;
         refreshStatus.textContent = "";
         if (overview.status === "fulfilled") renderOverview(overview.value);
-        if (inbox.status === "fulfilled") renderInbox(inbox.value, projectId);
+        if (inbox.status === "fulfilled") {
+            const detailMap = new Map(
+                (inboxDetails.status === "fulfilled" ? (inboxDetails.value.items || []) : []).map(d => [d.id, d])
+            );
+            const merged = {
+                ...inbox.value,
+                items: (inbox.value.items || []).map(it => detailMap.has(it.id) ? {...it, ...detailMap.get(it.id)} : it),
+            };
+            renderInbox(merged, projectId);
+        }
         if (live.status === "fulfilled") renderLive(live.value);
         const failures = [overview, inbox].filter(result => result.status === "rejected");
         if (failures.length) refreshStatus.textContent = failures.map(result => result.reason.message).join(" ");
@@ -6234,6 +6556,9 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 # Redact complete strings before truncation can split a secret.
                 for item in data["items"]:
                     item["text"] = item["text"][:280]
+            elif endpoint == "/api/inbox/details":
+                for item in data["items"]:
+                    item["text"] = item["text"][:4000]
             body = json.dumps(data).encode("utf-8")
         self._send(status, "application/json; charset=utf-8", body)
 
@@ -6339,6 +6664,10 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             project_id = parse_qs(query).get("project", [None])[0]
             _, cfg = _resolve_project(self.server, project_id)
             return 200, endpoint, _inbox(cfg)
+        if endpoint == "/api/inbox/details":
+            project_id = parse_qs(query).get("project", [None])[0]
+            _, cfg = _resolve_project(self.server, project_id)
+            return 200, endpoint, _inbox_details(cfg)
         if endpoint not in ("/api/projects", "/api/overview"):
             raise _HttpError(404, "Sidan finns inte.")
         projects = _project_index(self.server)
@@ -6718,7 +7047,7 @@ def serve(project=None, host="127.0.0.1", port=8765, open_browser=True, allow_ho
         url = f"http://{host}:{server.server_port}/"
         common.out(f"AI Studio UI: {url}")
         if getattr(server, "allowed_remote_hosts", None):
-            common.out("Tillåtna Tailscale-värdar: " + ", ".join(server.allowed_remote_hosts))
+            print("Tillåtna Tailscale-värdar: " + ", ".join(server.allowed_remote_hosts), file=sys.stderr, flush=True)
         if open_browser:
             webbrowser.open(url)
         try:
