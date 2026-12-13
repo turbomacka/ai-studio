@@ -42,3 +42,15 @@ Denna fil samlar konkreta lärdomar, buggar, friktionspunkter och förbättrings
 ### 2.5 Generell CSP- och live-secret-mönster för byggda webbappar
 - **Vad som hände:** Chromium Playwright fångade direkt en CSP-överträdelse (`style-src 'self'`) från en enda `style="..."` i HTML, samt en dubbel-session `Set-Cookie`-kapplöpning när två skript laddades parallellt.
 - **Förslag för AI Studio:** Lägg in strikt `CSP`- och `0 console errors`-check som standard i `product_check.ui`, samt ett rekommenderat standardmönster för säkra lokala API-nycklar utanför Git (`~/.config/<app>/secrets.env`, `chmod 600`, skiftlägesokänslig nyckelparsning, automatisk maskning i loggar).
+
+### 2.6 "State-First + Token-Smart Two-Tier Context + Multi-Turn Live Test" för samtalsappar (V1.5-lärdomen)
+- **Vad som hände:** Enhets- och single-turn-tester (30/30 korpus + Playwright) gick igenom 100 % i V1, men vid verklig 24-rundors användning uppstod fem helt nya fel som *bara* visar sig i långa samtal: blinda förslag (chatten såg inte öppna/spärrade förslag och deras exakta felmeddelanden), tappat utkast efter en sidodiskussion, prose/kort-motsägelser (LLM gissade siffror innan regelspärren kört), samt avsaknad av ett aktivt, användarbekräftat företagsminne.
+- **Lösning som fungerade direkt:**
+  1. **State-First + Token-Smart 2-lagers kontext:** Tier 1 (alltid med, ~300–450 tokens: företagsprofil + bekräftat minne + pågående arbetsutkast + max 5 öppna/spärrade förslag med exakta `guardrail.errors` + 1-rads KPI + senaste 14 meddelanden) + Tier 2 (on-demand-slices för fakturor/prenumerationer/verifikationer endast när ämnet nämns — 0 extra tokens i övrigt).
+  2. **Deterministic-then-Render:** Kör deterministiska regler *innan* svaret slutrendreras och bifoga verifierad sammanfattning så text och tabell aldrig motsäger varandra.
+  3. **Säker minnesskrivning:** En LLM får bara skapa `pending`-minnesförslag (aldrig skriva över eller nedgradera användarbekräftade fakta utan 1-klicksgodkännande).
+- **Förslag för AI Studio:** Lägg in ett rekommenderat **"Multi-turn / Sidodiskussions-test"** i verifieringsmallen för alla chatt-/agentappar, samt dokumentera Token-Smart Tier 1/Tier 2-mönstret så byggda appar aldrig sväller i tokenkostnad när databasen växer.
+
+### 2.7 Dubbel oberoende granskning (Claude + Gemini) på varje arkitektursteg
+- **Vad som hände:** När både Claude och Gemini granskade V1.5-commiten oberoende av varandra hittade de båda samma kritiska lagdetalj (moms på obetalt förskott enligt ML 7 kap. 16 § följer leverans/betalning och inte förlängt räkenskapsår), BFL 3 kap.-gränser (slut 31 dec, max 18 månader), samt prompt-injection-risken om väntande minnesförslag får skriva över bekräftat minne. Efter rättning verifierade Claude samtliga 5 områden och gav `BEDÖMNING: GODKÄND`.
+- **Förslag för AI Studio:** Gör parallell 2-modellsgranskning (t.ex. Claude + Gemini eller Claude + Codex) till ett förstahandsval för granskningssteget på mål med hög affärs-/säkerhetsrisk.
