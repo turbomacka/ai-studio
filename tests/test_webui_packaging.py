@@ -84,7 +84,7 @@ class WebUIPackagingTests(unittest.TestCase):
             ignore=shutil.ignore_patterns(".git", "__pycache__", "*.pyc"),
         )
         (kit010 / "VERSION").write_text("0.1.0\n", encoding="utf-8")
-        self.assertEqual((self.kit / "VERSION").read_text(encoding="utf-8").strip(), "1.2.0")
+        self.assertEqual((self.kit / "VERSION").read_text(encoding="utf-8").strip(), "1.2.1")
         self.assertEqual(install.install_from(kit010, selftest=False), "0.1.0")
         self.assertEqual(install.current_version(), "0.1.0")
 
@@ -94,17 +94,17 @@ class WebUIPackagingTests(unittest.TestCase):
         )
         self.assertEqual(
             install.install_from(self.kit, selftest=False, approve_policy=approve_policy),
-            "1.2.0",
+            "1.2.1",
         )
         engines = self.tmp / "home" / "engines"
         self.assertTrue((engines / "0.1.0" / "MANIFEST.json").is_file())
-        newer = engines / "1.2.0"
+        newer = engines / "1.2.1"
         manifest = newer / "MANIFEST.json"
         self.assertTrue(manifest.is_file())
         manifest_before = manifest.read_bytes()
         archive = newer / "aistudio.pyz"
         archive_before = sha256_file(archive)
-        self.assertEqual(install.current_version(), "1.2.0")
+        self.assertEqual(install.current_version(), "1.2.1")
         wrapper = self.tmp / "bin" / "aistudio"
         self.assertIn("python3 -I", wrapper.read_text(encoding="utf-8"))
 

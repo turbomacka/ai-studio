@@ -127,3 +127,84 @@ class ReadOnlyAdvisorTest(unittest.TestCase):
         for quota in (False, True):
             with self.subTest(quota=quota):
                 self.check_turn(existing_ledger=True, quota=quota, goal_mode=not quota)
+
+    def test_readonly_context_includes_state_config_and_redacted_logs_without_writes_or_observations(self):
+        from aistudio.store import Store
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "project"
+            root.mkdir()
+            gitx.git(["init", "-b", "main"], root)
+            write_json(root / ".ai" / "project.json", {
+                "id": "ctx-proj",
+                "name": "ContextDemo",
+                "check_image": "localhost/aistudio-check-ui:0.1",
+                "verify": ["npm run build", "node test.mjs"],
+                "product_check": {"ui": {"start": "DEMO_MODEL_DOUBLE=1 node server.mjs", "url": "http://127.0.0.1:4385"}},
+            })
+            gitx.git(["add", "."], root)
+            gitx.git(["commit", "-m", "init"], root)
+            gitx.git(["checkout", "-b", "dev"], root)
+
+            studio_home = base / "home"
+            write_json(studio_home / "config.json", {"mandate": {"codex": True}, "security_exceptions": {"codex": "test"}})
+
+            # Seed ledger with a secret observation canary (MUST NEVER enter advisor prompt!)
+            obs_canary = "CANARY_RAW_OBSERVATION_NEVER_INJECT_8877"
+            led = Ledger(studio_home / "ledger.db")
+            try:
+                led.set_capability("codex", "0.175.0", "", True, {})
+                led.observe("ctx-proj", "G-001", "T-001", "claude", "review", obs_canary)
+            finally:
+                led.close()
+
+            # Seed project state.db, run.log, preview log, and blocked review log with a fake secret
+            sdir = studio_home / "projects" / "ctx-proj"
+            st = Store(sdir / "state.db")
+            try:
+                gid = st.goal_add("Bygg smart ekonomichatt")
+                tid = st.task_add(gid, "Fix: demo/KORPROTOKOLL saknar utfall", "critical", "sha1", {})
+                st.task_update(tid, status="blocked", stage="review", reason="no approval after 2 review rounds", rounds=2)
+                st.event("product_verified", gid, None, verdict="FAIL", findings=1)
+            finally:
+                st.close()
+
+            secret_val = "sk-" + "ant-ADVISORSECRET9988776655443322"
+            (sdir / "run.log").write_text(f"[01:00:00] G-001 T-001 blocked token={secret_val}\n", encoding="utf-8")
+            (sdir / "tmp" / "preview").mkdir(parents=True, exist_ok=True)
+            (sdir / "tmp" / "preview" / "preview-ctx.log").write_text("Server listening on 4385 (testdubblett)\n", encoding="utf-8")
+            (sdir / "runs").mkdir(parents=True, exist_ok=True)
+            (sdir / "runs" / "20261213-T-001-review-claude.log").write_text(
+                f'{{"verdict":"CHANGES","blockers":[{{"problem":"Missing runtime proof","key":"{secret_val}"}}]}}\n',
+                encoding="utf-8",
+            )
+
+            before_home = tree_digest(studio_home)
+            before_root = tree_digest(root)
+            captured = []
+
+            class CaptureAdapter:
+                def installed(self):
+                    return True
+
+                def invoke(self, role, write, prompt, cwd, timeout, schema):
+                    captured.append(prompt)
+                    return adapters.AgentResult("codex", role, True, text="Diagnos klar.")
+
+            with patch.dict(os.environ, {"AISTUDIO_HOME": str(studio_home)}):
+                with patch.object(adapters, "make", return_value=CaptureAdapter()):
+                    res = advisor.chat_turn("Varför fastnade bygget?", project_path=root, agent="codex", read_only=True)
+
+            self.assertTrue(res["ok"])
+            self.assertEqual(tree_digest(studio_home), before_home)
+            self.assertEqual(tree_digest(root), before_root)
+            prompt_text = captured[0]
+            self.assertIn("DEMO_MODEL_DOUBLE=1 node server.mjs", prompt_text)
+            self.assertIn("localhost/aistudio-check-ui:0.1", prompt_text)
+            self.assertIn("no approval after 2 review rounds", prompt_text)
+            self.assertIn("Server listening on 4385 (testdubblett)", prompt_text)
+            self.assertIn("Missing runtime proof", prompt_text)
+            self.assertIn("80/20", prompt_text)
+            self.assertNotIn(obs_canary, prompt_text)
+            self.assertNotIn(secret_val, prompt_text)

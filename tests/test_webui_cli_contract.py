@@ -257,7 +257,7 @@ class IsolatedActivateRollbackContractTests(unittest.TestCase):
         kit = install.source_root()
         if kit is None:
             self.skipTest("requires the source kit")
-        self.assertEqual((kit / "VERSION").read_text(encoding="utf-8").strip(), "1.2.0")
+        self.assertEqual((kit / "VERSION").read_text(encoding="utf-8").strip(), "1.2.1")
 
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

@@ -13,65 +13,57 @@ from contextlib import closing
 from pathlib import Path
 
 from . import adapters, gitx, prompts, sandbox
-from .common import VERSION, Fail, home, now, out
+from .common import VERSION, Fail, home, now, out, redact
 from .config import load_project, load_user
-from .conductor import is_running, open_ledger, open_store
+from .conductor import is_running, open_ledger, open_store, state_dir
 from . import service
 
 AISTUDIO_GUIDE_TEXT = f"""AI Studio {VERSION} — Snabbreferens och säkerhetsmodell
 ======================================================
 Vad AI Studio är:
 - En lokal, deterministisk orkestreringsmotor i Python (utan externa beroenden, körs via `python3 -I`).
-- Låter Claude Code (`claude`), OpenAI Codex (`codex`) och Google Antigravity / Gemini (`agy`) samarbeta
-  som ett autonomt utvecklingsteam på användarens befintliga abonnemang (inga API-nycklar/automatisk debitering).
-- Agenter får ALDRIG köra skalkommandon. All kodexekvering, testning och Playwright-kontroll sker i en
-  separat, isolerad, nätverkslös kontrollsandlåda (Podman / Docker / Linux unshare).
-- Skyddade filer (`.ai/**`, `AGENTS.md`, `CLAUDE.md`, `tests/golden/`, testkonfig) och motorns `MANIFEST.json`
-  är låsta och kontrolleras deterministiskt (fail-closed).
-- Råa observationer i organisationsminnet injiceras aldrig i prompter.
+- Låter Claude Code (`claude`), OpenAI Codex (`codex`), Google Antigravity / Gemini (`agy`) samt valfri
+  experimentell lokal OpenAI-kompatibel modell (Ollama / LM Studio) samarbeta som ett utvecklingsteam på
+  användarens egna abonnemang (inga moln-API-nycklar eller automatisk API-debitering).
+- Agenter får ALDRIG köra skalkommandon, Docker eller webbläsare. All kodexekvering, testning och
+  Playwright-kontroll sker i en separat, isolerad, nätverkslös kontrollsandlåda (Podman/Docker med Node 22
+  och synkad Node + Python Playwright i `localhost/aistudio-check-ui:0.1`).
+- Sandlådan kastar sin temporära arbetsmapp efter varje körning — agenter kan alltså aldrig själva köra
+  appen och committa skärmdumpar, körutfall eller bevisfiler i git.
+- Skyddade filer (`.ai/**`, `.github/**`, `AGENTS.md`, `CLAUDE.md`, `tests/golden/`, testkonfig) och
+  motorns `MANIFEST.json` är låsta för agenterna (fail-closed). Produktägaren kan redigera Vision, Krav
+  och känsliga filer direkt i Web UI via knappen **Projektpärm** (som sparar och låser ny baslinje).
+- Råa observationer i organisationsminnet (`ledger.db`) injiceras aldrig i prompter.
 
-Viktigaste arbetslägen och kommandon:
-- `aistudio spark <mapp> "<idé>" [--ui] [--run]` (alias: `new`):
-  Skapar nytt projekt från en enda prompt, låser betrodd baslinje, slår valfritt på Playwright UI-verifiering
-  (`--ui`) och köar `G-001`.
-- `aistudio evolve --project <mapp> "<nästa funktion>" [--hours 2]` (alias: `grow`):
-  Lägger till nytt mål på ett befintligt projekt och startar teamet direkt.
-- `aistudio audit --project <mapp> [--focus security|ux|...]` (alias: `inspect`):
-  Strikt skrivskyddad granskning av ett repo (fungerar även utan `.ai/`). Sparar viktiga fynd i `INBOX.md`.
-- `aistudio ideate --project <mapp> [--force]`:
-  Strikt skrivskyddad idémotor som föreslår 2-3 nästa steg i `INBOX.md` (max 1 automatisk körning per 7 dagar).
-- `aistudio run --project <mapp> [--hours 2] [--forever]` (alias: `resume`):
-  Kör teamet på köade mål. `--forever` väntar i bakgrunden på nya mål eller svar.
-- `aistudio next [--project <mapp>]` (alias: `guide`):
-  Visar på klarspråk vad som pågår i projektet och exakt nästa kommando du kan köra.
-- `aistudio chat [--project <mapp>] [--agent claude|codex|gemini]` / `aistudio ask [--project <mapp>] "<fråga>"`:
-  Strikt skrivskyddad rådgivare som kan både ditt projekt och AI Studio självt. I chatten finns `/goal`,
-  `/next`, `/status`, `/agent`, `/help`, `/clear`, `/exit`.
-- `aistudio status [--project <mapp>] [--digest] [--json]`:
-  Visar mål, uppgifter, öppna frågor och incidenter.
-- `aistudio answer <Q-id> --accept --project <mapp>` (eller `aistudio answer <Q-id> "svar" --project <mapp>`):
-  Svarar på frågor från teamet:
-  * För `release` (`Q-xxx`): godkänner releasen och publicerar verifierad kod från `dev` till `main` direkt
-    (om motorn inte redan körs i en annan process; annars gör den aktiva körningen det automatiskt).
-  * För `ideation`/`audit`: `--accept` lägger förslagets mål i kön; utan svar avfärdas de passivt vid utgången tid.
-- `aistudio stop --project <mapp> [--now]`:
-  Stoppar en pågående körning snyggt efter aktuellt steg (eller direkt med `--now`).
-- `aistudio doctor [--project <mapp>]` & `aistudio smoke`:
-  Kontrollerar sandlåda, motorintegritet, mandat och kör rök-/isoleringsprov på `claude`, `codex`, `gemini`.
-- `aistudio mandate show | accept <item> | revoke <item>`:
-  Beslut D1-D3 (agenter) och D6 (`release` = automatisk release till `main` utan manuell fråga).
-- `aistudio roles show | set <roll>=<agent> | mode <static|negotiate> | negotiate | reset [--project <mapp>]`:
-  Tilldelar teamets roller manuellt (globalt eller per projekt) eller låter Claude, Codex och Gemini
-  förhandla fram rollfördelningen själva i läsläge med motiveringar inför varje mål (även via `--negotiate-roles`).
+Webbgränssnitt, förhandsvisning och mobilåtkomst:
+- `aistudio ui [--port 8765] [--allow-host <dator>.ts.net]`:
+  Startar det lokala webbgränssnittet (binder alltid enbart till `127.0.0.1`). Innehåller Översikt med
+  live-animering, "Just nu"-rad och Live-resonemang (SSE), Inkorg för beslut/releaser, Team (roller,
+  modellprofiler & ansträngningsnivå `low`/`medium`/`high`, lokal modell), Rådgivare, Projektpärm,
+  skrivskyddad kod-diff per uppgift, GitHub-synk/PR och **Mobilåtkomst** via Tailscale + valfria ntfy-notiser.
+- **Provkör appen** (1-klicks förhandsvisning på `/preview/<projekt-id>/`, fungerar på både dator och mobil):
+  * Statiska webbappar (`index.html` i rot/`dist`/`public`) serveras direkt.
+  * Dynamiska backend-appar med `product_check.ui` i `.ai/project.json` startas isolerat i Podman och
+    reverse-proxas på samma port (med path-låst CSP och omskrivna cookies). Observera att `product_check.ui.start`
+    ofta startar appen med en testdubblett (t.ex. `DEMO_MODEL_DOUBLE=1`) om inget annat konfigurerats.
 
-Så fungerar grenar och release:
-- Teamet bygger, testar och verifierar på integrationsgrenen (`dev`).
-- När ett mål passerat tester, oberoende kodgranskning och oberoende produktverifiering (inkl. Playwright vid `--ui`):
-  * Om `D6` (`release`) är `open`: skapas en release-fråga `Q-xxx` och `main` väntar tills du kör
-    `aistudio answer <Q-xxx> --accept --project <mapp>`.
-  * Om `D6` (`release`) är `accepted`: publiceras målet automatiskt till `main`.
-- Webbprojekt provkörs lokalt (även från WSL2 till Windows-webbläsare) med:
-  `cd <projektmapp> && python3 -m http.server 8000` -> öppna `http://localhost:8000`.
+Viktigaste CLI-kommandona:
+- `aistudio spark <mapp> "<idé>" [--ui] [--run]` (alias: `new`): nytt projekt från en prompt.
+- `aistudio evolve --project <mapp> "<nästa funktion>" [--hours 2]` (alias: `grow`): nytt mål + starta.
+- `aistudio audit --project <mapp> [--focus security|ux|...]` (alias: `inspect`): skrivskyddad granskning.
+- `aistudio ideate --project <mapp> [--force]`: skrivskyddad idémotor (2-3 förslag i Inkorgen).
+- `aistudio run --project <mapp> [--hours 2] [--forever]`: kör teamet på köade mål.
+- `aistudio next [--project <mapp>]` / `aistudio status [--project <mapp>]` / `aistudio stop [--project <mapp>]`.
+- `aistudio answer <Q-id> --accept --project <mapp>`: godkänn release till `main` eller köa idéförslag.
+- `aistudio roles show | set | mode | negotiate | model | reset [--project <mapp>]`.
+- `aistudio github status | connect | sync | push | pr --project <mapp>`.
+- `aistudio doctor` / `aistudio smoke` / `aistudio mandate show | accept | revoke`.
+
+Grenar och release:
+- Teamet bygger, testar och granskar på integrationsgrenen (`dev`).
+- När målet passerat verifiering + oberoende produktkontroll (inkl. Playwright vid `product_check.ui`):
+  * Om mandat `D6` (`release`) är `open`: väntar en release-fråga i Inkorgen på användarens godkännande.
+  * Om `D6` är `accepted`: publiceras verifierad kod automatiskt till `main`.
 """
 
 
@@ -467,33 +459,202 @@ def _show_text(root: Path, ref: str | None, rel: str) -> str:
     return raw.decode("utf-8", errors="replace") if raw else ""
 
 
+def _sqlite_ro_uri(db: Path) -> str:
+    wal = db.parent / (db.name + "-wal")
+    return db.absolute().as_uri() + ("?mode=ro" if wal.exists() else "?mode=ro&immutable=1")
+
+
+def _read_env_readonly() -> dict:
+    """Read-only environment readiness snapshot without creating or writing ledger.db (never reads observations)."""
+    ucfg = load_user()
+    mandate = ucfg.get("mandate") or {}
+    exceptions = ucfg.get("security_exceptions") or {}
+    caps: dict[str, dict] = {}
+    lpath = home() / "ledger.db"
+    if lpath.is_file():
+        try:
+            with closing(sqlite3.connect(_sqlite_ro_uri(lpath), uri=True, timeout=0.3)) as con:
+                con.row_factory = sqlite3.Row
+                for row in con.execute("SELECT agent, version, unattended FROM capabilities"):
+                    caps[str(row["agent"])] = {
+                        "version": str(row["version"] or ""),
+                        "unattended": bool(row["unattended"]),
+                    }
+        except sqlite3.Error:
+            pass
+    cleared = []
+    for name in ("claude", "codex", "gemini", "local"):
+        if name == "local" and not (ucfg.get("agents", {}).get("local") or {}).get("enabled"):
+            continue
+        has_mandate = bool(mandate.get(name))
+        ok = bool((caps.get(name) or {}).get("unattended")) or name in exceptions
+        if has_mandate and ok:
+            cleared.append(name)
+    return {
+        "cleared_agents": cleared,
+        "auto_release": bool(mandate.get("release")),
+        "role_mode": str(ucfg.get("role_mode") or "static"),
+    }
+
+
+def _read_store_snapshot(project_id: str) -> dict | None:
+    """Strictly read-only SQLite snapshot of a project's state.db (never creates or modifies files)."""
+    db = state_dir(project_id) / "state.db"
+    if not db.is_file():
+        return None
+    try:
+        with closing(sqlite3.connect(_sqlite_ro_uri(db), uri=True, timeout=0.3)) as con:
+            con.row_factory = sqlite3.Row
+            base_row = con.execute("SELECT value FROM meta WHERE key='trusted_baseline'").fetchone()
+            goals = [dict(r) for r in con.execute(
+                "SELECT id, status, title, replans FROM goals ORDER BY id DESC LIMIT 15"
+            ).fetchall()]
+            goals.reverse()
+            all_tasks = [dict(r) for r in con.execute(
+                "SELECT id, goal, status, stage, tier, tier_final, attempts, rounds, reason, title "
+                "FROM tasks ORDER BY id"
+            ).fetchall()]
+            qs = []
+            for r in con.execute("SELECT id, kind, body FROM questions WHERE status='open' ORDER BY id LIMIT 15"):
+                try:
+                    body = json.loads(r["body"]) if r["body"] else {}
+                except ValueError:
+                    body = {}
+                qs.append({"id": r["id"], "kind": r["kind"], "body": body})
+            ev_rows = con.execute(
+                "SELECT kind, goal, task, data FROM events ORDER BY id DESC LIMIT 20"
+            ).fetchall()
+            events = []
+            for r in reversed(ev_rows):
+                try:
+                    d = json.loads(r["data"]) if r["data"] else {}
+                except ValueError:
+                    d = {}
+                events.append({"kind": r["kind"], "goal": r["goal"], "task": r["task"], "data": d})
+            pvs = [e for e in events if e["kind"] == "product_verified"]
+            if not pvs:
+                pv_row = con.execute(
+                    "SELECT data FROM events WHERE kind='product_verified' ORDER BY id DESC LIMIT 1"
+                ).fetchone()
+                if pv_row and pv_row["data"]:
+                    try:
+                        pvs = [{"data": json.loads(pv_row["data"])}]
+                    except ValueError:
+                        pass
+            return {
+                "trusted_baseline": str(base_row["value"]) if base_row and base_row["value"] else None,
+                "goals": goals,
+                "tasks": all_tasks,
+                "open_questions": qs,
+                "events": events,
+                "last_pv": pvs[-1]["data"] if pvs else None,
+            }
+    except sqlite3.Error:
+        return None
+
+
+def _tail_redacted(path: Path, *, max_lines: int = 25, max_chars: int = 1600) -> str:
+    """Read tail of a local log file strictly read-only and redact any credentials."""
+    try:
+        if not path.is_file():
+            return ""
+        size = path.stat().st_size
+        with path.open("rb") as f:
+            if size > 32768:
+                f.seek(size - 32768)
+            raw = f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    lines = [ln for ln in raw.splitlines() if ln.strip()][-max_lines:]
+    text = redact("\n".join(lines))
+    return text[-max_chars:]
+
+
+def _read_log_context(project_id: str, blocked_task_ids: list[str]) -> list[str]:
+    """Collect compact, redacted tails of run.log, preview logs, and blocked task review logs (read-only)."""
+    sdir = state_dir(project_id)
+    if not sdir.is_dir():
+        return []
+    out_parts: list[str] = []
+    run_tail = _tail_redacted(sdir / "run.log", max_lines=25, max_chars=1800)
+    if run_tail:
+        out_parts += ["", "Senaste rader i körloggen (run.log, redakterad):", run_tail]
+
+    prev_dir = sdir / "tmp" / "preview"
+    if prev_dir.is_dir():
+        prev_logs = sorted(prev_dir.glob("preview-*.log"), key=lambda p: p.stat().st_mtime if p.is_file() else 0, reverse=True)
+        if prev_logs:
+            ptail = _tail_redacted(prev_logs[0], max_lines=25, max_chars=1400)
+            if ptail:
+                out_parts += ["", "Senaste förhandsvisningslogg (Provkör appen, redakterad):", ptail]
+
+    runs_dir = sdir / "runs"
+    if runs_dir.is_dir() and blocked_task_ids:
+        snippets = []
+        for tid in blocked_task_ids[:2]:
+            matches = sorted(runs_dir.glob(f"*-{tid}-review-*.log"))
+            if not matches:
+                matches = sorted(runs_dir.glob(f"*-{tid}-*.log"))
+            if matches:
+                snip = _tail_redacted(matches[-1], max_lines=20, max_chars=1000)
+                if snip:
+                    snippets.append(f"--- {tid} ({matches[-1].name}) ---\n{snip}")
+        if snippets:
+            out_parts += ["", "Senaste loggar för blockerade uppgifter (redakterade):", "\n".join(snippets)]
+    return out_parts
+
+
+def _format_project_config_summary(cfg: dict) -> list[str]:
+    """Summarize .ai/project.json sandbox, verify and preview settings so the advisor knows how checks/preview run."""
+    lines = ["", "Projektkonfiguration (.ai/project.json):"]
+    lines.append(f"- Sandlådebild (check_image): {cfg.get('check_image') or 'standard (localhost/aistudio-check:0.1)'}")
+    prep = cfg.get("prepare") or []
+    lines.append(f"- Förberedelse (prepare, nät={bool(cfg.get('prepare_network'))}): {', '.join(prep) or '(inga)'}")
+    ver = cfg.get("verify") or []
+    lines.append(f"- Automatisk verifiering (verify): {', '.join(ver) or '(inga)'}")
+    ui = (cfg.get("product_check") or {}).get("ui")
+    if isinstance(ui, dict) and ui.get("start"):
+        lines.append(f"- UI-kontroll & dynamisk förhandsvisning (product_check.ui): start=`{redact(str(ui.get('start')))}`, url=`{ui.get('url') or ''}`, routes={ui.get('routes') or ['/']}")
+    else:
+        lines.append("- UI-kontroll (product_check.ui): (ej konfigurerad)")
+    crit = cfg.get("critical") or []
+    if crit:
+        lines.append(f"- Extra kritiska filer: {', '.join(str(x) for x in crit[:15])}")
+    return lines
+
+
 def build_chat_context(path: Path | None = None, *,
                        read_only: bool = False) -> tuple[str, Path | None, str | None, dict | None]:
-    """Assemble safe, read-only context for chat_turn. Never reads raw observations.
+    """Assemble safe, read-only context for chat_turn. Never reads raw observations or writes to disk.
 
     Returns (context_text, git_root, ref_to_checkout, project_cfg).
     """
-    env = None if read_only else _env_readiness()
+    env = _read_env_readonly() if read_only else _env_readiness()
     root, cfg = _find_project(path)
     parts = [AISTUDIO_GUIDE_TEXT.strip()]
-    if env is not None:
-        parts += [
-            "",
-            "Aktuell miljöstatus (sanerad, inga hemligheter):",
-            f"- Sandlåda: {env['sandbox_backend']} ({env['sandbox_detail']})",
-            f"- Godkända agenter: {', '.join(env['cleared_agents']) or 'inga'}",
-            f"- Automatisk release (D6): {'på (accepted)' if env['auto_release'] else 'av (open — kräver godkännande)'}",
-        ]
+    parts += [
+        "",
+        "Aktuell miljöstatus (sanerad, inga hemligheter):",
+        *(
+            [f"- Sandlåda: {env['sandbox_backend']} ({env['sandbox_detail']})"]
+            if "sandbox_backend" in env else []
+        ),
+        f"- Godkända agenter: {', '.join(env['cleared_agents']) or 'inga'}",
+        f"- Automatisk release (D6): {'på (accepted)' if env['auto_release'] else 'av (open — kräver godkännande)'}",
+    ]
     ref = None
     if root:
         if cfg:
+            snap = _read_store_snapshot(cfg["id"])
             store = None if read_only else open_store(cfg["id"])
             main_br = cfg.get("release_branch", "main")
             integ_br = cfg.get("integration_branch", "dev")
             ref = gitx.try_rev(root, f"refs/heads/{integ_br}") or gitx.try_rev(root, "HEAD")
-            base_row = (store.con.execute("SELECT value FROM meta WHERE key='trusted_baseline'").fetchone()
-                        if store is not None else None)
-            base_ref = base_row["value"] if base_row else ref
+            base_ref = (snap["trusted_baseline"] if snap and snap.get("trusted_baseline") else None)
+            if base_ref is None and store is not None:
+                base_row = store.con.execute("SELECT value FROM meta WHERE key='trusted_baseline'").fetchone()
+                base_ref = base_row["value"] if base_row else ref
+            base_ref = base_ref or ref
             vision = _show_text(root, base_ref, ".ai/VISION.md") or _show_text(root, ref, ".ai/VISION.md")
             req_parts = []
             if base_ref:
@@ -506,6 +667,7 @@ def build_chat_context(path: Path | None = None, *,
             parts += [
                 "",
                 f"Aktuellt projekt: {cfg['name']} ({root})",
+                f"Körning pågår just nu: {'ja' if is_running(cfg['id']) else 'nej'}",
             ]
             if store is not None:
                 guide = guide_project(root)
@@ -518,6 +680,9 @@ def build_chat_context(path: Path | None = None, *,
                     f"Grenar: aktiv={guide['branch']}, release={main_br}, integration={integ_br}",
                     f"Rollläge: {rmode} ({rline})",
                 ]
+            else:
+                parts.append(f"Grenar: release={main_br}, integration={integ_br}")
+            parts += _format_project_config_summary(cfg)
             parts += [
                 "",
                 "Vision (.ai/VISION.md):",
@@ -526,24 +691,50 @@ def build_chat_context(path: Path | None = None, *,
                 "Krav (.ai/requirements/):",
                 ("\n\n".join(req_parts) or "(inga)")[:4000],
             ]
-            if store is not None:
-                goals = store.goals()
-                qs = store.questions("open")
-                pvs = store.events("product_verified")
-                last_pv = json.dumps(pvs[-1]["data"], ensure_ascii=False) if pvs else "(ingen ännu)"
+            blocked_ids: list[str] = []
+            if snap is not None:
+                goals = snap["goals"]
+                tasks = snap["tasks"]
+                qs = snap["open_questions"]
+                last_pv = redact(json.dumps(snap["last_pv"], ensure_ascii=False)) if snap["last_pv"] else "(ingen ännu)"
+                non_done = [t for t in tasks if t["status"] != "done"]
+                blocked_ids = [t["id"] for t in tasks if t["status"] in ("blocked", "budget")]
+                recent_tasks = tasks[-10:]
+                shown_tasks = {t["id"]: t for t in (non_done + recent_tasks)}.values()
+                task_lines = []
+                for t in sorted(shown_tasks, key=lambda x: x["id"]):
+                    tier = t.get("tier_final") or t.get("tier") or ""
+                    rsn = f" — {redact(str(t['reason']))[:140]}" if t.get("reason") else ""
+                    task_lines.append(
+                        f"- {t['id']} ({t['goal']}) [{t['status']}/{t['stage']}, {tier}, försök={t['attempts']}, gransk={t['rounds']}]: "
+                        f"{t['title'][:90]}{rsn}"
+                    )
+                ev_lines = []
+                for e in snap["events"][-10:]:
+                    if e["kind"] in ("agent_call",):
+                        continue
+                    ref_s = " ".join(x for x in (e.get("goal"), e.get("task")) if x)
+                    ev_lines.append(f"- {e['kind']} {ref_s}: {redact(json.dumps(e.get('data') or {}, ensure_ascii=False))[:180]}")
                 parts += [
                     "",
                     "Mål:",
-                    "\n".join(f"- {g['id']} [{g['status']}]: {g['title']}" for g in goals[-15:]) or "(inga mål ännu)",
+                    "\n".join(f"- {g['id']} [{g['status']}]: {g['title'][:200]}" for g in goals) or "(inga mål ännu)",
+                    "",
+                    "Uppgifter (aktiva, blockerade och senaste):",
+                    "\n".join(task_lines) or "(inga uppgifter ännu)",
                     "",
                     "Öppna frågor och förslag (INBOX):",
                     "\n".join(
-                        f"- {q['id']} ({q['kind']}): {(q.get('body') or {}).get('description', '')}"
-                        for q in qs[:15]
+                        f"- {q['id']} ({q['kind']}): {redact(str((q.get('body') or {}).get('description', '')))[:240]}"
+                        for q in qs
                     ) or "(inga öppna frågor)",
                     "",
                     f"Senaste produktverifiering: {last_pv}",
+                    "",
+                    "Senaste händelser i motorn:",
+                    "\n".join(ev_lines) or "(inga)",
                 ]
+            parts += _read_log_context(cfg["id"], blocked_ids)
             parts += [
                 "",
                 "Senaste commits:",
