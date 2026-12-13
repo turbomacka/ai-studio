@@ -2672,54 +2672,316 @@ fieldset label.check { display: flex; }
 
 #goal-proposal {
     max-width: 68ch;
-    padding: 1.05rem 1.15rem;
+    padding: 0.95rem 1.1rem;
     border: 1px solid var(--accent);
     border-radius: var(--radius);
     background: var(--surface);
-    margin-top: 1rem;
-    box-shadow: var(--shadow);
-}
-#chat-transcript {
-    list-style: none;
-    padding: 0;
-    margin: 1rem 0;
-    display: flex;
-    flex-direction: column;
-    gap: 0.65rem;
-}
-#chat-transcript li {
-    padding: 0.75rem 0.95rem;
-    border-radius: var(--radius);
-    border: 1px solid var(--border);
-    background: var(--surface);
-    white-space: pre-wrap;
-}
-#chat-transcript li.turn-user {
-    background: var(--accent-soft);
-    border-color: var(--border-strong);
+    margin: 0.75rem 1rem 0;
+    box-shadow: var(--shadow-sm);
 }
 #goal-proposal p, code { white-space: pre-wrap; }
-.chat-toolbar {
+.chat-shell {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-sm);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    min-height: min(74vh, 680px);
+    max-height: 82vh;
+}
+.chat-topbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+    padding: 0.7rem 1rem;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface-2);
+}
+.chat-topbar-left {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 0.65rem;
-    margin-bottom: 0.6rem;
 }
+.chat-select-lbl {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--muted);
+    margin: 0;
+}
+.chat-select-lbl select {
+    min-height: 36px;
+    padding: 0.25rem 0.55rem;
+    font-size: 0.88rem;
+}
+.chat-scroll {
+    flex: 1 1 auto;
+    overflow-y: auto;
+    padding: 1.1rem 1.15rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
+    background: var(--bg);
+}
+.chat-welcome {
+    margin: auto 0;
+    padding: 1.4rem 1rem;
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.5rem;
+}
+.chat-welcome h3 { margin: 0; font-size: 1.12rem; }
+.chat-welcome p { margin: 0 0 0.5rem; }
+#chat-transcript {
+    list-style: none;
+    padding: 0;
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+}
+#chat-transcript li {
+    max-width: 68ch;
+    padding: 0.8rem 1rem;
+    border-radius: 14px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    box-shadow: var(--shadow-sm);
+    align-self: flex-start;
+    width: fit-content;
+    min-width: 0;
+}
+#chat-transcript li.turn-user {
+    align-self: flex-end;
+    background: var(--accent-soft);
+    border-color: var(--border-strong);
+    border-bottom-right-radius: 4px;
+    max-width: min(56ch, 88%);
+}
+#chat-transcript li.turn-assistant {
+    border-bottom-left-radius: 4px;
+    width: min(100%, 68ch);
+}
+.turn-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.6rem;
+    margin-bottom: 0.4rem;
+    font-size: 0.78rem;
+    color: var(--muted);
+}
+.turn-who {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    font-weight: 700;
+    color: var(--text);
+}
+.turn-badge {
+    display: inline-block;
+    padding: 0.08rem 0.45rem;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--accent);
+    text-transform: capitalize;
+}
+.turn-copy-btn {
+    min-height: 28px;
+    padding: 0.12rem 0.5rem;
+    font-size: 0.76rem;
+    border-radius: 6px;
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    color: var(--muted);
+}
+.turn-copy-btn:hover { color: var(--text); border-color: var(--border-strong); }
+.turn-body { line-height: 1.58; word-break: break-word; }
+.turn-body > :first-child { margin-top: 0; }
+.turn-body > :last-child { margin-bottom: 0; }
+.turn-body p { margin: 0.45rem 0; }
+.turn-body h4 { font-size: 0.98rem; font-weight: 700; margin: 0.85rem 0 0.35rem; line-height: 1.3; }
+.turn-body ul, .turn-body ol { margin: 0.4rem 0 0.55rem; padding-left: 1.35rem; display: flex; flex-direction: column; gap: 0.2rem; }
+.turn-body li {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    border-radius: 0;
+    width: auto;
+    max-width: 66ch;
+}
+.turn-body code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.86em;
+    background: var(--surface-2);
+    padding: 0.08rem 0.32rem;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+}
+.md-code-wrap {
+    margin: 0.6rem 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface-2);
+    overflow: hidden;
+}
+.md-code-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.25rem 0.6rem;
+    border-bottom: 1px solid var(--border);
+    font-size: 0.75rem;
+    color: var(--muted);
+}
+.md-code-wrap pre {
+    margin: 0;
+    padding: 0.65rem 0.8rem;
+    overflow-x: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.83rem;
+    line-height: 1.48;
+}
+.md-code-wrap pre code {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    white-space: pre;
+}
+.md-table-wrap {
+    margin: 0.6rem 0;
+    overflow-x: auto;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+}
+.md-table-wrap table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: auto;
+    font-size: 0.86rem;
+}
+.md-table-wrap th, .md-table-wrap td {
+    padding: 0.42rem 0.6rem;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    vertical-align: top;
+}
+.md-table-wrap th {
+    background: var(--surface-2);
+    text-transform: none;
+    letter-spacing: 0;
+    font-size: 0.82rem;
+    color: var(--text);
+}
+.chat-typing {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.6rem;
+    padding: 0.55rem 0.9rem;
+    border-radius: 14px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--muted);
+    font-size: 0.86rem;
+    align-self: flex-start;
+}
+.typing-dots { display: inline-flex; gap: 4px; align-items: center; }
+.typing-dots span {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    animation: chat-bounce 1.2s ease-in-out infinite;
+}
+.typing-dots span:nth-child(2) { animation-delay: 0.18s; }
+.typing-dots span:nth-child(3) { animation-delay: 0.36s; }
+@keyframes chat-bounce {
+    0%, 80%, 100% { opacity: 0.25; transform: translateY(0); }
+    40% { opacity: 1; transform: translateY(-3px); }
+}
+@media (prefers-reduced-motion: reduce) {
+    .typing-dots span { animation: none; opacity: 0.7; }
+}
+.chat-composer {
+    border-top: 1px solid var(--border);
+    padding: 0.75rem 1rem 0.65rem;
+    background: var(--surface);
+}
+.chat-composer fieldset { max-width: 72ch; width: 100%; margin: 0 auto; }
+.composer-box {
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    background: var(--bg);
+    padding: 0.5rem 0.65rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+}
+.composer-box:focus-within {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 2px var(--accent-soft);
+}
+#chat-message {
+    border: 0;
+    background: transparent;
+    padding: 0.25rem 0.2rem;
+    margin: 0;
+    min-height: 2.8rem;
+    max-height: 11rem;
+    resize: none;
+    outline: none;
+    box-shadow: none;
+    font: inherit;
+    color: var(--text);
+}
+.composer-footer {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding-top: 0.25rem;
+    border-top: 1px solid var(--border);
+}
+.composer-opts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+}
+.chat-goal-check { min-height: 36px; font-size: 0.85rem; color: var(--muted); }
+.chat-status-line { margin: 0.35rem auto 0; font-size: 0.82rem; min-height: 1.1em; }
 .quick-chips {
     display: flex;
     flex-wrap: wrap;
-    gap: 0.4rem;
-    margin: 0.35rem 0 0.85rem;
+    justify-content: center;
+    gap: 0.45rem;
+    margin: 0.25rem 0;
 }
 .chip-btn {
-    min-height: 36px;
-    padding: 0.3rem 0.7rem;
-    font-size: 0.84rem;
+    min-height: 38px;
+    padding: 0.38rem 0.8rem;
+    font-size: 0.85rem;
     border-radius: 999px;
-    background: var(--surface-2);
+    background: var(--surface);
     border: 1px solid var(--border);
+    box-shadow: var(--shadow-sm);
 }
+.chip-btn:hover { border-color: var(--accent); color: var(--accent); }
 
 #inbox-items { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0.75rem; }
 #inbox-items li {
@@ -2862,6 +3124,11 @@ dialog.drawer {
     td { border: 0; padding-block: 0.25rem; }
     td[data-testid="task-status"]::before { content: "Status · "; color: var(--muted); }
     #role-lineup td:last-child::before { content: "Källa · "; color: var(--muted); }
+    .md-table-wrap table { display: table; }
+    .md-table-wrap thead { position: static; width: auto; height: auto; overflow: visible; clip-path: none; }
+    .md-table-wrap tbody { display: table-row-group; }
+    .md-table-wrap tr { display: table-row; background: transparent; border: 0; margin: 0; padding: 0; }
+    .md-table-wrap td { display: table-cell; border-bottom: 1px solid var(--border); padding: 0.35rem 0.5rem; }
 }
 </style>
 </head>
@@ -3136,31 +3403,33 @@ dialog.drawer {
 
 <section id="advisor" hidden aria-labelledby="advisor-heading">
 <h2 id="advisor-heading">Skrivskyddad rådgivare</h2>
-<div class="panel">
-<form id="chat">
-<fieldset id="chat-controls" disabled>
-<div class="chat-toolbar">
-<label>Projekt <select id="chat-project"><option value="">Allmän hjälp</option></select></label>
-<label>Agent <select id="chat-agent" data-testid="chat-agent">
+<div class="chat-shell">
+<div class="chat-topbar">
+<div class="chat-topbar-left">
+<label class="chat-select-lbl">Projekt <select id="chat-project"><option value="">Allmän hjälp</option></select></label>
+<label class="chat-select-lbl">Agent <select id="chat-agent" data-testid="chat-agent">
 <option value="auto">Auto</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="gemini">Gemini</option>
 </select></label>
 </div>
+<button type="button" id="chat-clear" class="btn-soft">Nytt samtal</button>
+</div>
+<div id="chat-scroll" class="chat-scroll">
+<div id="chat-welcome" class="chat-welcome">
+<h3>Diskutera projektet med teamets rådgivare</h3>
+<p class="muted">Rådgivaren läser kod, mål, projektkonfiguration och senaste loggar skrivskyddat – utan att ändra några filer.</p>
 <div class="quick-chips" aria-label="Snabbfrågor">
 <button type="button" class="chip-btn" data-prompt="Ge en kort status på projektet och vad som är bäst att göra härnäst.">Vad bör vi göra härnäst?</button>
+<button type="button" class="chip-btn" data-prompt="Kolla senaste loggarna och status – finns det något som fastnat eller behöver åtgärdas?">Kolla loggar &amp; hinder</button>
 <button type="button" class="chip-btn" data-prompt="Vilka förbättringar i design eller användarupplevelse skulle ge störst lyft nu?">Föreslå UX-lyft</button>
 <button type="button" class="chip-btn" data-prompt="Sammanfatta arkitekturen och eventuella risker du ser i koden.">Granska arkitektur</button>
 </div>
-<label class="check"><input type="checkbox" id="chat-goal-mode" data-testid="chat-goal-mode" disabled> Formulera ett målförslag</label>
-<div><label for="chat-message">Meddelande</label></div>
-<textarea id="chat-message" maxlength="8000" required placeholder="Diskutera projektet, spåna idéer eller fråga om AI Studio…"></textarea>
-<div class="actions">
-<button type="submit" class="primary">Skicka</button>
-<button type="button" id="draft-goal-now" class="btn-soft" hidden>Formulera mål av samtalet</button>
 </div>
-</fieldset>
-</form>
-<p id="chat-status" role="status"></p>
 <ol id="chat-transcript" aria-label="Samtal" aria-live="polite"></ol>
+<div id="chat-typing" class="chat-typing" hidden aria-live="polite">
+<span class="typing-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+<span id="chat-typing-label">Rådgivaren läser projektet…</span>
+</div>
+</div>
 <article id="goal-proposal" data-testid="proposal" aria-labelledby="proposal-title" hidden>
 <h3 id="proposal-title"></h3>
 <p id="proposal-text"></p>
@@ -3170,6 +3439,22 @@ dialog.drawer {
 <button type="button" id="confirm-goal-run" class="btn-run">Bekräfta och starta teamet</button>
 </div>
 </article>
+<form id="chat" class="chat-composer">
+<fieldset id="chat-controls" disabled>
+<label for="chat-message" class="sr-only">Meddelande</label>
+<div class="composer-box">
+<textarea id="chat-message" rows="2" maxlength="8000" required placeholder="Skriv ett meddelande… (Enter skickar, Shift+Enter ny rad)"></textarea>
+<div class="composer-footer">
+<div class="composer-opts">
+<label class="check chat-goal-check"><input type="checkbox" id="chat-goal-mode" data-testid="chat-goal-mode" disabled> Formulera ett målförslag</label>
+<button type="button" id="draft-goal-now" class="btn-soft" hidden>Formulera mål av samtalet</button>
+</div>
+<button type="submit" class="primary">Skicka</button>
+</div>
+</div>
+</fieldset>
+<p id="chat-status" class="muted chat-status-line" role="status"></p>
+</form>
 </div>
 </section>
 </main>
@@ -5434,16 +5719,239 @@ async function postJSON(path, payload, fallback = path === "/api/chat"
     }, fallback, path === "/api/roles/negotiate");
 }
 
+let chatTypingTimer = null;
+let chatTypingStarted = 0;
+
+function scrollChatBottom() {
+    const sc = byId("chat-scroll");
+    if (sc) sc.scrollTop = sc.scrollHeight;
+}
+
+function appendInlineMd(parent, text) {
+    const rx = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/g;
+    let last = 0;
+    let m;
+    while ((m = rx.exec(text)) !== null) {
+        if (m.index > last) parent.append(document.createTextNode(text.slice(last, m.index)));
+        const tok = m[0];
+        if (tok.startsWith("`")) {
+            const c = document.createElement("code");
+            c.textContent = tok.slice(1, -1);
+            parent.append(c);
+        } else if (tok.startsWith("**")) {
+            const s = document.createElement("strong");
+            s.textContent = tok.slice(2, -2);
+            parent.append(s);
+        } else {
+            const e = document.createElement("em");
+            e.textContent = tok.slice(1, -1);
+            parent.append(e);
+        }
+        last = m.index + tok.length;
+    }
+    if (last < text.length) parent.append(document.createTextNode(text.slice(last)));
+}
+
+function renderMarkdownSafe(text) {
+    const frag = document.createDocumentFragment();
+    const lines = String(text || "").replace(/\r\n/g, "\n").split("\n");
+    let i = 0;
+    while (i < lines.length) {
+        const ln = lines[i];
+        if (!ln.trim()) { i++; continue; }
+        // Fenced code block (3 or 4 backticks)
+        const fence = ln.match(/^(`{3,4})(.*)$/);
+        if (fence) {
+            const delim = fence[1];
+            const lang = fence[2].trim();
+            const codeLines = [];
+            i++;
+            while (i < lines.length && !lines[i].startsWith(delim)) {
+                codeLines.push(lines[i]);
+                i++;
+            }
+            if (i < lines.length) i++;
+            const codeText = codeLines.join("\n");
+            const wrap = document.createElement("div");
+            wrap.className = "md-code-wrap";
+            const bar = document.createElement("div");
+            bar.className = "md-code-bar";
+            const lbl = document.createElement("span");
+            lbl.textContent = lang || "kod";
+            const cbtn = document.createElement("button");
+            cbtn.type = "button";
+            cbtn.className = "turn-copy-btn";
+            cbtn.textContent = "Kopiera";
+            cbtn.addEventListener("click", async () => {
+                try {
+                    await navigator.clipboard.writeText(codeText);
+                    cbtn.textContent = "Kopierat!";
+                    setTimeout(() => { cbtn.textContent = "Kopiera"; }, 1600);
+                } catch { showToast("Kunde inte kopiera till urklipp."); }
+            });
+            bar.append(lbl, cbtn);
+            const pre = document.createElement("pre");
+            const code = document.createElement("code");
+            code.textContent = codeText;
+            pre.append(code);
+            wrap.append(bar, pre);
+            frag.append(wrap);
+            continue;
+        }
+        // Markdown table
+        if (ln.trim().startsWith("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
+            const splitRow = r => r.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(s => s.trim());
+            const headers = splitRow(ln);
+            i += 2;
+            const rows = [];
+            while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
+                rows.push(splitRow(lines[i]));
+                i++;
+            }
+            const wrap = document.createElement("div");
+            wrap.className = "md-table-wrap";
+            const tbl = document.createElement("table");
+            const thead = tbl.createTHead();
+            const htr = thead.insertRow();
+            for (const h of headers) {
+                const th = document.createElement("th");
+                appendInlineMd(th, h);
+                htr.append(th);
+            }
+            const tbody = tbl.createTBody();
+            for (const r of rows) {
+                const tr = tbody.insertRow();
+                for (let c = 0; c < headers.length; c++) {
+                    const td = tr.insertCell();
+                    appendInlineMd(td, r[c] || "");
+                }
+            }
+            wrap.append(tbl);
+            frag.append(wrap);
+            continue;
+        }
+        // Headings (#, ##, ###)
+        const hm = ln.match(/^#{1,4}\s+(.+)$/);
+        if (hm) {
+            const h4 = document.createElement("h4");
+            appendInlineMd(h4, hm[1].trim());
+            frag.append(h4);
+            i++;
+            continue;
+        }
+        // Unordered or ordered list
+        if (/^\s*[-*•]\s+/.test(ln) || /^\s*\d+\.\s+/.test(ln)) {
+            const ordered = /^\s*\d+\.\s+/.test(ln);
+            const listEl = document.createElement(ordered ? "ol" : "ul");
+            const itemRx = ordered ? /^\s*\d+\.\s+(.*)$/ : /^\s*[-*•]\s+(.*)$/;
+            while (i < lines.length && itemRx.test(lines[i])) {
+                const li = document.createElement("li");
+                appendInlineMd(li, lines[i].match(itemRx)[1]);
+                listEl.append(li);
+                i++;
+            }
+            frag.append(listEl);
+            continue;
+        }
+        // Paragraph
+        const pLines = [];
+        while (i < lines.length && lines[i].trim()
+               && !/^(`{3,4}|#{1,4}\s|\s*[-*•]\s|\s*\d+\.\s|\|)/.test(lines[i])) {
+            pLines.push(lines[i]);
+            i++;
+        }
+        if (pLines.length) {
+            const p = document.createElement("p");
+            pLines.forEach((pl, idx) => {
+                if (idx > 0) p.append(document.createElement("br"));
+                appendInlineMd(p, pl);
+            });
+            frag.append(p);
+        } else {
+            const p = document.createElement("p");
+            appendInlineMd(p, lines[i]);
+            frag.append(p);
+            i++;
+        }
+    }
+    return frag;
+}
+
 function showTurn(label, text, reply = false) {
+    if (byId("chat-welcome")) byId("chat-welcome").hidden = true;
     let item = document.createElement("li");
     if (reply) {
         transcript.querySelector('[data-testid="chat-reply"]')?.removeAttribute("data-testid");
         item = byId("reply-turn").content.firstElementChild.cloneNode(true);
+        item.className = "turn-assistant";
     } else {
         item.className = "turn-user";
     }
-    item.textContent = label + ": " + text;
+    const head = document.createElement("div");
+    head.className = "turn-head";
+    const who = document.createElement("span");
+    who.className = "turn-who";
+    if (reply) {
+        const badge = document.createElement("span");
+        badge.className = "turn-badge";
+        badge.textContent = label;
+        who.append(badge);
+    } else {
+        who.textContent = label;
+    }
+    const tm = document.createElement("span");
+    const nowD = new Date();
+    tm.textContent = String(nowD.getHours()).padStart(2, "0") + ":" + String(nowD.getMinutes()).padStart(2, "0");
+    who.append(" ", tm);
+    head.append(who);
+    if (reply) {
+        const cbtn = document.createElement("button");
+        cbtn.type = "button";
+        cbtn.className = "turn-copy-btn";
+        cbtn.textContent = "Kopiera svar";
+        cbtn.addEventListener("click", async () => {
+            try {
+                await navigator.clipboard.writeText(text);
+                cbtn.textContent = "Kopierat!";
+                setTimeout(() => { cbtn.textContent = "Kopiera svar"; }, 1600);
+            } catch { showToast("Kunde inte kopiera till urklipp."); }
+        });
+        head.append(cbtn);
+    }
+    const body = document.createElement("div");
+    body.className = "turn-body";
+    if (reply) {
+        body.append(renderMarkdownSafe(text));
+    } else {
+        const p = document.createElement("p");
+        p.style.whiteSpace = "pre-wrap";
+        p.textContent = text;
+        body.append(p);
+    }
+    item.append(head, body);
     transcript.append(item);
+    scrollChatBottom();
+    return item;
+}
+
+function setChatTyping(active, labelText = "Rådgivaren läser projektet…") {
+    const box = byId("chat-typing");
+    const lbl = byId("chat-typing-label");
+    clearInterval(chatTypingTimer);
+    chatTypingTimer = null;
+    if (!box || !lbl) return;
+    if (!active) {
+        box.hidden = true;
+        return;
+    }
+    chatTypingStarted = Date.now();
+    lbl.textContent = labelText;
+    box.hidden = false;
+    scrollChatBottom();
+    chatTypingTimer = setInterval(() => {
+        const sec = Math.max(1, Math.floor((Date.now() - chatTypingStarted) / 1000));
+        lbl.textContent = labelText + " (" + sec + " s)";
+    }, 1000);
 }
 
 function clearProposal() {
@@ -5455,6 +5963,8 @@ function resetChat() {
     chatContext += 1;
     history = [];
     transcript.replaceChildren();
+    if (byId("chat-welcome")) byId("chat-welcome").hidden = false;
+    setChatTyping(false);
     status.textContent = "";
     goalMode.disabled = !project.value;
     goalMode.checked = false;
@@ -5463,30 +5973,51 @@ function resetChat() {
 }
 
 project.addEventListener("change", resetChat);
+byId("chat-clear").addEventListener("click", resetChat);
 
 for (const chip of document.querySelectorAll(".chip-btn")) {
     chip.addEventListener("click", () => {
         message.value = chip.dataset.prompt || "";
+        message.style.height = "auto";
+        message.style.height = Math.min(message.scrollHeight, 176) + "px";
         message.focus();
     });
 }
 
+message.addEventListener("input", () => {
+    message.style.height = "auto";
+    message.style.height = Math.min(message.scrollHeight, 176) + "px";
+});
+message.addEventListener("keydown", event => {
+    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        byId("chat").requestSubmit();
+    }
+});
+
 async function sendChat(text, goalModeRequested) {
     const selected = project.value;
     const context = chatContext;
+    const cleanText = text.trim();
+    if (!cleanText) return;
     controls.disabled = true;
     clearProposal();
-    status.textContent = goalModeRequested ? "Formulerar färdigt målförslag…" : "Rådgivaren arbetar…";
+    const userBubble = showTurn("Du", cleanText);
+    message.value = "";
+    message.style.height = "auto";
+    const waitLabel = goalModeRequested ? "Formulerar färdigt målförslag…" : "Rådgivaren läser projektet…";
+    status.textContent = "";
+    setChatTyping(true, waitLabel);
     try {
         const data = await postJSON("/api/chat", {
             ...(selected ? {project: selected} : {}),
-            message: text, history, agent: byId("chat-agent").value,
+            message: cleanText, history, agent: byId("chat-agent").value,
             goal_mode: goalModeRequested
         });
         if (context !== chatContext) return;
-        showTurn("Du", text);
+        setChatTyping(false);
         showTurn(data.agent || "Rådgivaren", data.reply || "Inget svar kom tillbaka. Försök igen.", true);
-        history = [...history, {role: "user", text}, {role: "assistant", text: data.reply}].slice(-20);
+        history = [...history, {role: "user", text: cleanText}, {role: "assistant", text: data.reply}].slice(-20);
         draftGoalNow.hidden = !selected || history.length === 0;
         if (data.proposal && goalModeRequested) {
             pendingGoal = {project: selected, text: data.proposal.text, confirmed: true};
@@ -5494,12 +6025,19 @@ async function sendChat(text, goalModeRequested) {
             byId("proposal-text").textContent = data.proposal.text;
             byId("proposal-why").textContent = data.proposal.why;
             card.hidden = false;
+            scrollChatBottom();
         }
-        message.value = "";
         status.textContent = "";
     } catch {
-        if (context === chatContext) status.textContent = "Rådgivaren kunde inte svara. Försök igen.";
+        if (context === chatContext) {
+            setChatTyping(false);
+            userBubble?.remove();
+            if (!transcript.children.length && byId("chat-welcome")) byId("chat-welcome").hidden = false;
+            message.value = cleanText;
+            status.textContent = "Rådgivaren kunde inte svara. Försök igen.";
+        }
     } finally {
+        if (context === chatContext) setChatTyping(false);
         controls.disabled = false;
     }
 }

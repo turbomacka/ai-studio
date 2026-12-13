@@ -108,10 +108,10 @@ class WebUIContractTests(unittest.TestCase):
 
         ver_file = ROOT / "VERSION"
         ver_txt = ver_file.read_text(encoding="utf-8").strip() if ver_file.is_file() else common.VERSION
-        self.assertEqual((ver_txt, common.VERSION), ("1.2.1", "1.2.1"))
+        self.assertEqual((ver_txt, common.VERSION), ("1.2.2", "1.2.2"))
         with redirect_stdout(io.StringIO()) as vout, self.assertRaises(SystemExit) as ex:
             main(["--version"])
-        self.assertEqual((ex.exception.code, "1.2.1" in vout.getvalue()), (0, True))
+        self.assertEqual((ex.exception.code, "1.2.2" in vout.getvalue()), (0, True))
         with patch.object(webui, "serve") as serve_mock:
             self.assertEqual(main(["ui", "--no-browser"]), 0)
             serve_mock.assert_called_once_with(project=None, host="127.0.0.1", port=8765, open_browser=False)
