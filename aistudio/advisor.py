@@ -367,6 +367,17 @@ def guide_project(path: Path | None = None) -> dict:
             "command": f'aistudio evolve --project {qroot} "Beskriv nästa funktion"',
         })
 
+    from .project import sandbox_compatibility_warnings
+    sb_ref = gitx.try_rev(root, f"refs/heads/{integ_br}") or gitx.try_rev(root, "HEAD") if (root / ".git").exists() else None
+    sandbox_warnings = sandbox_compatibility_warnings(root, sb_ref)
+    for w in sandbox_warnings:
+        items.append({
+            "priority": 2,
+            "label": w["label"],
+            "detail": w["detail"],
+            "command": f"aistudio chat --project {qroot}",
+        })
+
     items.sort(key=lambda x: x["priority"])
     return {
         "has_project": True,
@@ -378,6 +389,7 @@ def guide_project(path: Path | None = None) -> dict:
         "integration_branch": integ_br,
         "dev_ahead_of_main": dev_ahead,
         "env": env,
+        "sandbox_warnings": sandbox_warnings,
         "counts": {
             "done": len(done_goals),
             "active": len(active_goals),
@@ -723,6 +735,14 @@ def build_chat_context(path: Path | None = None, *,
                 "Krav (.ai/requirements/):",
                 ("\n\n".join(req_parts) or "(inga)")[:4000],
             ]
+            from .project import sandbox_compatibility_warnings
+            sb_warns = sandbox_compatibility_warnings(root, ref or base_ref)
+            if sb_warns:
+                parts += [
+                    "",
+                    "Heuristiska sandlådevarningar i Vision/Krav (kontrollera före körning):",
+                    *[f"- {w['label']}: {w['detail']}" for w in sb_warns],
+                ]
             blocked_ids: list[str] = []
             if snap is not None:
                 goals = snap["goals"]

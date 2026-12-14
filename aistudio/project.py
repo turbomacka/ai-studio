@@ -700,6 +700,75 @@ WEB_HINT_RX = re.compile(
     r"(?i)\b(web|webb|html|canvas|css|spel|game|ui|frontend|dashboard|hemsida|sida|breakout|tetris|snake|arcade|browser)\b"
 )
 
+_SANDBOX_NEGATION_RX = re.compile(
+    r"(?i)\b(inte|ej|aldrig|utan|inget|inga|förbjud\w*|undvik\w*|never|no|not|without|don't|do not|avoid|forbid\w*)\b"
+)
+_SANDBOX_CHECKS = (
+    (
+        "docker_in_sandbox",
+        re.compile(r"(?i)\b(docker\s+compose|docker-compose|docker\s+run|podman\s+run|docker\s+build)\b"),
+        "Krav nämner Docker/Podman i körningen",
+        "AI Studios byggagenter saknar skal och Docker-socket, och kontrollsandlådan kör inte Docker-in-Docker. Formulera om kravet till lokala tester eller `product_check.ui`.",
+    ),
+    (
+        "live_network_in_tests",
+        re.compile(r"(?i)(live[\s-]+(?:api|anrop|nät)|riktiga\s+anrop\s+mot|internetåtkomst\s+i\s+test|kräver\s+nätverk\s+i\s+test|call\s+live\s+api)"),
+        "Krav antyder live-nätverk i automatiserade tester",
+        "Kontrollsandlådan körs alltid helt offline (`--network none`). Använd deterministiska testdubbletter/fixtures i `verify`.",
+    ),
+    (
+        "committed_runtime_evidence",
+        re.compile(r"(?i)(committ\w*\s+(?:skärmdump\w*|bevisfil\w*|körutfall|loggfil\w*)|evidence/[\w/.-]+|körprotokoll\w*.*(?:körutfall|bevis)|checka\s+in\s+(?:skärmdump\w*|bevis))"),
+        "Krav antyder handincheckade körbevis/skärmdumpar i git",
+        "Sandlådan kastar sin temporära arbetsmapp efter varje körning — byggagenter kan inte själva köra appen och committa körbevis i git. Låt produktkontrollen verifiera körningen i stället.",
+    ),
+)
+
+
+def sandbox_compatibility_warnings(root: Path, ref: str | None = None) -> list[dict]:
+    """Read-only, negation-aware heuristic check of .ai/VISION.md and .ai/requirements/*.md."""
+    sources: list[tuple[str, str]] = []
+    if ref and (root / ".git").exists():
+        paths = [
+            p for p in gitx.ls_tree(root, ref)
+            if p == ".ai/VISION.md" or (p.startswith(".ai/requirements/") and p.endswith(".md"))
+        ]
+        for rel in sorted(paths):
+            raw = gitx.show(root, ref, rel)
+            if raw is not None:
+                sources.append((rel, raw.decode("utf-8", errors="replace")))
+    else:
+        vis = root / ".ai" / "VISION.md"
+        if vis.is_file():
+            sources.append((".ai/VISION.md", vis.read_text(encoding="utf-8", errors="replace")))
+        rdir = root / ".ai" / "requirements"
+        if rdir.is_dir():
+            for p in sorted(rdir.glob("*.md")):
+                sources.append((f".ai/requirements/{p.name}", p.read_text(encoding="utf-8", errors="replace")))
+
+    warnings: list[dict] = []
+    seen_codes: set[tuple[str, str]] = set()
+    for rel, text in sources:
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            stripped = line.strip()
+            if not stripped or _SANDBOX_NEGATION_RX.search(stripped):
+                continue
+            for code, rx, label, detail in _SANDBOX_CHECKS:
+                if (code, rel) in seen_codes:
+                    continue
+                if rx.search(stripped):
+                    seen_codes.add((code, rel))
+                    warnings.append({
+                        "code": code,
+                        "file": rel,
+                        "line": lineno,
+                        "label": f"Sandlådevarning ({rel}:{lineno}): {label}",
+                        "detail": detail,
+                    })
+                    if len(warnings) >= 6:
+                        return warnings
+    return warnings
+
 
 def _ui_image_ready(build_if_missing: bool) -> tuple:
     """(ready, detail): checks for localhost/aistudio-check-ui:0.1 and optionally builds it."""

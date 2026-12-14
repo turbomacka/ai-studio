@@ -194,7 +194,8 @@ def product(goal: dict, vision: str, requirements: str, flows: list, skills_text
     if ui_report is not None:
         parts += [
             "", f"Visual UI inspection report (Playwright, offline sandbox; read-only screenshots in {ui_dir_rel or '.aistudio-ui-review'}/):",
-            "Inspect the JSON metrics below and the saved PNG screenshots in desktop (1440x900) and mobile (390x844).",
+            "Inspect the JSON metrics below (including WCAG AA contrast_violations in light/dark mode and csp_violations) and the saved PNG screenshots in desktop (1440x900) and mobile (390x844).",
+            "Treat unreadable low-contrast text (contrast_violations) or runtime CSP violations (csp_violations) as real UI defects when they affect visible user flows.",
             "```json", json.dumps(ui_report, indent=2, ensure_ascii=False)[:14000], "```",
         ]
     if skills_text:

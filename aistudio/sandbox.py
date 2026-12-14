@@ -152,10 +152,20 @@ const baseUrl = String(cfg.url || "").replace(/\/$/, "");
 const routes = Array.isArray(cfg.routes) && cfg.routes.length ? cfg.routes : ["/"];
 const readyTimeout = Number(cfg.ready_timeout || 30);
 const waitMs = Number(cfg.wait_ms || 400);
+const contrastCheck = cfg.contrast_check !== false;
+const strictContrast = Boolean(cfg.strict_contrast);
+const rawSchemes = Array.isArray(cfg.color_schemes) && cfg.color_schemes.length
+  ? cfg.color_schemes.filter((s) => s === "light" || s === "dark")
+  : ["light", "dark"];
+const colorSchemes = rawSchemes.length ? rawSchemes : ["light"];
 const viewports = [
   { name: "desktop", width: 1440, height: 900, isMobile: false, hasTouch: false },
   { name: "mobile", width: 390, height: 844, isMobile: true, hasTouch: true },
 ];
+
+function sanitizeText(val, maxLen = 80) {
+  return String(val || "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, maxLen);
+}
 
 let serverLogs = "";
 const child = spawn("sh", ["-c", cfg.start], { detached: true, stdio: ["ignore", "pipe", "pipe"] });
@@ -171,98 +181,214 @@ try {
   for (const route of routes) {
     const rpath = route.startsWith("/") ? route : "/" + route;
     const slug = (rpath === "/" ? "home" : rpath.replace(/[^a-zA-Z0-9]+/g, "-").replace(/^-|-$/g, "")) || "route";
-    for (const vp of viewports) {
-      idx += 1;
-      const context = await browser.newContext({
-        viewport: { width: vp.width, height: vp.height },
-        isMobile: vp.isMobile,
-        hasTouch: vp.hasTouch,
-      });
-      const page = await context.newPage();
-      const consoleErrors = [];
-      const failedRequests = [];
-      page.on("console", (m) => { if (m.type() === "error") consoleErrors.push(m.text().slice(0, 300)); });
-      page.on("pageerror", (e) => { consoleErrors.push(`pageerror: ${String(e).slice(0, 300)}`); });
-      page.on("requestfailed", (req) => {
-        failedRequests.push(`${req.method()} ${req.url()} (${req.failure()?.errorText || "failed"})`.slice(0, 300));
-      });
-      page.on("response", (res) => {
-        if (res.status() >= 400) failedRequests.push(`${res.status()} ${res.url()}`.slice(0, 300));
-      });
-      let status = null;
-      try {
-        const resp = await page.goto(baseUrl + rpath, { waitUntil: "networkidle", timeout: 30000 });
-        status = resp ? resp.status() : null;
-      } catch {
-        const resp = await page.goto(baseUrl + rpath, { waitUntil: "load", timeout: 30000 });
-        status = resp ? resp.status() : null;
-      }
-      if (waitMs > 0) await page.waitForTimeout(waitMs);
-      const shotName = `${String(idx).padStart(2, "0")}-${slug}-${vp.name}.png`;
-      await page.screenshot({ path: path.join(outDir, shotName), fullPage: true });
-      const title = await page.title();
-      const layout = await page.evaluate((isMobile) => {
-        const overflowPx = Math.max(0, Math.round(document.documentElement.scrollWidth - window.innerWidth));
-        const clipped = [];
-        const smallTouch = [];
-        const boxes = [];
-        const els = document.querySelectorAll("h1,h2,h3,a,button,input,select,textarea,[role=button]");
-        for (const el of els) {
-          const st = getComputedStyle(el);
-          if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) === 0) continue;
-          const r = el.getBoundingClientRect();
-          if (r.width === 0 || r.height === 0) continue;
-          const label = (el.textContent || el.getAttribute("aria-label") || el.tagName).trim().slice(0, 50);
-          if ((st.overflowX === "hidden" || st.overflow === "hidden") && el.scrollWidth > el.clientWidth + 2 && clipped.length < 15) {
-            clipped.push({ kind: "clipped", tag: el.tagName.toLowerCase(), label, scrollW: el.scrollWidth, clientW: el.clientWidth });
-          }
-          if (isMobile && ["A", "BUTTON", "INPUT", "SELECT", "TEXTAREA"].includes(el.tagName) && (r.width < 44 || r.height < 44) && smallTouch.length < 15) {
-            smallTouch.push({ tag: el.tagName.toLowerCase(), label, w: Math.round(r.width), h: Math.round(r.height) });
-          }
-          boxes.push({ el, tag: el.tagName.toLowerCase(), label, r });
+    for (const scheme of colorSchemes) {
+      for (const vp of viewports) {
+        idx += 1;
+        const context = await browser.newContext({
+          viewport: { width: vp.width, height: vp.height },
+          isMobile: vp.isMobile,
+          hasTouch: vp.hasTouch,
+          colorScheme: scheme,
+        });
+        const page = await context.newPage();
+        await page.addInitScript(() => {
+          window.__aistudioCspViolations = [];
+          document.addEventListener("securitypolicyviolation", (ev) => {
+            if (window.__aistudioCspViolations.length >= 20) return;
+            window.__aistudioCspViolations.push({
+              directive: String(ev.effectiveDirective || ev.violatedDirective || "").slice(0, 80),
+              blocked_uri: String(ev.blockedURI || "").slice(0, 120),
+              source_file: String(ev.sourceFile || "").slice(0, 120),
+              line: Number(ev.lineNumber || 0),
+            });
+          });
+        });
+        const consoleErrors = [];
+        const failedRequests = [];
+        page.on("console", (m) => { if (m.type() === "error") consoleErrors.push(sanitizeText(m.text(), 300)); });
+        page.on("pageerror", (e) => { consoleErrors.push(`pageerror: ${sanitizeText(e, 300)}`); });
+        page.on("requestfailed", (req) => {
+          failedRequests.push(sanitizeText(`${req.method()} ${req.url()} (${req.failure()?.errorText || "failed"})`, 300));
+        });
+        page.on("response", (res) => {
+          if (res.status() >= 400) failedRequests.push(sanitizeText(`${res.status()} ${res.url()}`, 300));
+        });
+        let status = null;
+        let responseCsp = "";
+        try {
+          const resp = await page.goto(baseUrl + rpath, { waitUntil: "networkidle", timeout: 30000 });
+          status = resp ? resp.status() : null;
+          responseCsp = resp ? sanitizeText(resp.headers()["content-security-policy"] || "", 240) : "";
+        } catch {
+          const resp = await page.goto(baseUrl + rpath, { waitUntil: "load", timeout: 30000 });
+          status = resp ? resp.status() : null;
+          responseCsp = resp ? sanitizeText(resp.headers()["content-security-policy"] || "", 240) : "";
         }
-        for (let i = 0; i < boxes.length && clipped.length < 15; i += 1) {
-          for (let j = i + 1; j < boxes.length && clipped.length < 15; j += 1) {
-            const a = boxes[i], b = boxes[j];
-            if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
-            const ox = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left);
-            const oy = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
-            if (ox > 4 && oy > 4) {
-              clipped.push({ kind: "overlap", a: `${a.tag}:${a.label}`, b: `${b.tag}:${b.label}`, px: [Math.round(ox), Math.round(oy)] });
+        if (waitMs > 0) await page.waitForTimeout(waitMs);
+        const shotName = `${String(idx).padStart(2, "0")}-${slug}-${vp.name}-${scheme}.png`;
+        await page.screenshot({ path: path.join(outDir, shotName), fullPage: true });
+        const title = sanitizeText(await page.title(), 120);
+        const layout = await page.evaluate(({ isMobile, doContrast, curScheme }) => {
+          const clean = (s, n = 50) => String(s || "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, n);
+          const overflowPx = Math.max(0, Math.round(document.documentElement.scrollWidth - window.innerWidth));
+          const clipped = [];
+          const smallTouch = [];
+          const boxes = [];
+          const els = document.querySelectorAll("h1,h2,h3,a,button,input,select,textarea,[role=button]");
+          for (const el of els) {
+            const st = getComputedStyle(el);
+            if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) === 0) continue;
+            const r = el.getBoundingClientRect();
+            if (r.width === 0 || r.height === 0) continue;
+            const label = clean(el.textContent || el.getAttribute("aria-label") || el.tagName, 50);
+            if ((st.overflowX === "hidden" || st.overflow === "hidden") && el.scrollWidth > el.clientWidth + 2 && clipped.length < 15) {
+              clipped.push({ kind: "clipped", tag: el.tagName.toLowerCase(), label, scrollW: el.scrollWidth, clientW: el.clientWidth });
+            }
+            if (isMobile && ["A", "BUTTON", "INPUT", "SELECT", "TEXTAREA"].includes(el.tagName) && (r.width < 44 || r.height < 44) && smallTouch.length < 15) {
+              smallTouch.push({ tag: el.tagName.toLowerCase(), label, w: Math.round(r.width), h: Math.round(r.height) });
+            }
+            boxes.push({ el, tag: el.tagName.toLowerCase(), label, r });
+          }
+          for (let i = 0; i < boxes.length && clipped.length < 15; i += 1) {
+            for (let j = i + 1; j < boxes.length && clipped.length < 15; j += 1) {
+              const a = boxes[i], b = boxes[j];
+              if (a.el.contains(b.el) || b.el.contains(a.el)) continue;
+              const ox = Math.min(a.r.right, b.r.right) - Math.max(a.r.left, b.r.left);
+              const oy = Math.min(a.r.bottom, b.r.bottom) - Math.max(a.r.top, b.r.top);
+              if (ox > 4 && oy > 4) {
+                clipped.push({ kind: "overlap", a: `${a.tag}:${a.label}`, b: `${b.tag}:${b.label}`, px: [Math.round(ox), Math.round(oy)] });
+              }
             }
           }
-        }
-        return { horizontal_overflow: overflowPx > 1, overflow_px: overflowPx, clipped_or_overlapping: clipped, small_touch_targets: smallTouch };
-      }, vp.isMobile);
-      let a11y = null;
-      try {
-        const snap = await page.accessibility.snapshot({ interestingOnly: true });
-        a11y = compactA11y(snap);
-      } catch {}
-      views.push({
-        route: rpath,
-        viewport: `${vp.width}x${vp.height}`,
-        viewport_name: vp.name,
-        status,
-        title,
-        screenshot: shotName,
-        console_errors: consoleErrors.slice(0, 20),
-        failed_requests: failedRequests.slice(0, 20),
-        ...layout,
-        accessibility_tree: a11y,
-      });
-      await context.close();
+          const contrastViolations = [];
+          if (doContrast) {
+            const parseRgba = (s) => {
+              const m = String(s || "").match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+              if (!m) return null;
+              return [Number(m[1]), Number(m[2]), Number(m[3]), m[4] === undefined ? 1 : Number(m[4])];
+            };
+            const blend = (fg, bg) => {
+              const a = fg[3];
+              return [fg[0] * a + bg[0] * (1 - a), fg[1] * a + bg[1] * (1 - a), fg[2] * a + bg[2] * (1 - a), 1];
+            };
+            const lum = (c) => {
+              const ch = [c[0], c[1], c[2]].map((v) => {
+                const x = v / 255;
+                return x <= 0.03928 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+              });
+              return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+            };
+            const ratio = (c1, c2) => {
+              const l1 = lum(c1), l2 = lum(c2);
+              return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+            };
+            const baseBg = curScheme === "dark" ? [15, 23, 42, 1] : [255, 255, 255, 1];
+            const textEls = document.querySelectorAll("h1,h2,h3,h4,p,a,button,label,span,li,td,th,input,select,textarea,[role=button]");
+            for (const el of textEls) {
+              if (contrastViolations.length >= 15) break;
+              if (el.disabled || el.getAttribute("aria-disabled") === "true" || el.getAttribute("aria-hidden") === "true") continue;
+              if (el.classList && (el.classList.contains("sr-only") || el.classList.contains("visually-hidden"))) continue;
+              const st = getComputedStyle(el);
+              if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) < 0.05) continue;
+              const r = el.getBoundingClientRect();
+              if (r.width <= 1 || r.height <= 1) continue;
+              const hasOwnText = Array.from(el.childNodes).some((n) => n.nodeType === 3 && n.textContent.trim().length > 0)
+                || (["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) && String(el.value || "").trim().length > 0);
+              if (!hasOwnText) continue;
+              const fgRaw = parseRgba(st.color);
+              if (!fgRaw || fgRaw[3] === 0) continue;
+              const chain = [];
+              let hasGradientOrImg = false;
+              let cur = el;
+              while (cur && cur.nodeType === 1) {
+                const cst = getComputedStyle(cur);
+                if (cst.backgroundImage && cst.backgroundImage !== "none") { hasGradientOrImg = true; break; }
+                const bg = parseRgba(cst.backgroundColor);
+                if (bg && bg[3] > 0) {
+                  chain.push(bg);
+                  if (bg[3] >= 0.999) break;
+                }
+                cur = cur.parentElement;
+              }
+              if (hasGradientOrImg) continue;
+              let effBg = baseBg;
+              for (let k = chain.length - 1; k >= 0; k -= 1) effBg = blend(chain[k], effBg);
+              const effFg = fgRaw[3] < 0.999 ? blend(fgRaw, effBg) : fgRaw;
+              const cr = ratio(effFg, effBg);
+              const fontSize = parseFloat(st.fontSize) || 14;
+              const fontWeight = parseInt(st.fontWeight, 10) || 400;
+              const isLarge = fontSize >= 24 || (fontSize >= 18.66 && fontWeight >= 700);
+              const minReq = isLarge ? 3.0 : 4.5;
+              if (cr < minReq) {
+                contrastViolations.push({
+                  tag: el.tagName.toLowerCase(),
+                  text: clean(el.textContent || el.value || "", 48),
+                  ratio: Math.round(cr * 100) / 100,
+                  required: minReq,
+                  color: st.color,
+                  bg: `rgb(${Math.round(effBg[0])}, ${Math.round(effBg[1])}, ${Math.round(effBg[2])})`,
+                });
+              }
+            }
+          }
+          const rawCsp = Array.isArray(window.__aistudioCspViolations) ? window.__aistudioCspViolations : [];
+          const cspViolations = rawCsp.slice(0, 15).map((v) => ({
+            directive: clean(v.directive, 80),
+            blocked_uri: clean(v.blocked_uri, 120),
+            source_file: clean(v.source_file, 120),
+            line: Number(v.line || 0),
+          }));
+          return {
+            horizontal_overflow: overflowPx > 1,
+            overflow_px: overflowPx,
+            clipped_or_overlapping: clipped,
+            small_touch_targets: smallTouch,
+            contrast_violations: contrastViolations,
+            csp_violations: cspViolations,
+          };
+        }, { isMobile: vp.isMobile, doContrast: contrastCheck, curScheme: scheme });
+        let a11y = null;
+        try {
+          const snap = await page.accessibility.snapshot({ interestingOnly: true });
+          a11y = compactA11y(snap);
+        } catch {}
+        views.push({
+          route: rpath,
+          color_scheme: scheme,
+          viewport: `${vp.width}x${vp.height}`,
+          viewport_name: vp.name,
+          status,
+          title,
+          csp_header: responseCsp,
+          screenshot: shotName,
+          console_errors: consoleErrors.slice(0, 20),
+          failed_requests: failedRequests.slice(0, 20),
+          ...layout,
+          accessibility_tree: a11y,
+        });
+        await context.close();
+      }
     }
   }
   const summary = {
     views: views.length,
+    color_schemes: colorSchemes,
     console_errors: views.reduce((n, v) => n + v.console_errors.length, 0),
     failed_requests: views.reduce((n, v) => n + v.failed_requests.length, 0),
     overflow_views: views.filter((v) => v.horizontal_overflow).length,
     clipped_views: views.filter((v) => v.clipped_or_overlapping.length > 0).length,
     small_touch_views: views.filter((v) => v.small_touch_targets.length > 0).length,
+    contrast_violations: views.reduce((n, v) => n + (v.contrast_violations ? v.contrast_violations.length : 0), 0),
+    csp_violations: views.reduce((n, v) => n + (v.csp_violations ? v.csp_violations.length : 0), 0),
   };
-  writeReport({ ok: true, summary, views });
+  const strictFailed = strictContrast && summary.contrast_violations > 0;
+  writeReport({
+    ok: !strictFailed,
+    ...(strictFailed ? { error_kind: "ui_check", error: `WCAG AA contrast violations detected (${summary.contrast_violations}) with strict_contrast=true` } : {}),
+    summary,
+    views,
+  });
+  if (strictFailed) process.exitCode = 1;
 } catch (err) {
   writeReport({ ok: false, error_kind: "ui_check", error: String(err), server_logs: serverLogs.slice(-1500), views: [] });
   process.exitCode = 1;
@@ -457,15 +583,23 @@ def _run_ui_inspection(backend: str, tree: Path, cfg: dict, ui_cfg: dict, timeou
     script_dir.mkdir(parents=True, exist_ok=True)
     art_dir.mkdir(parents=True, exist_ok=True)
     (script_dir / "inspect.mjs").write_text(UI_INSPECT_SCRIPT, encoding="utf-8")
+    color_schemes = [s for s in (ui_cfg.get("color_schemes") or ["light", "dark"]) if s in ("light", "dark")] or ["light"]
+    contrast_check = ui_cfg.get("contrast_check", True) is not False
+    strict_contrast = bool(ui_cfg.get("strict_contrast", False))
+    routes = list(ui_cfg.get("routes") or ["/"])
+    eff_timeout = max(float(timeout), 120.0) if (len(color_schemes) * len(routes) >= 2) else float(timeout)
     (script_dir / "config.json").write_text(json.dumps({
         "start": start_cmd,
         "url": url,
-        "routes": list(ui_cfg.get("routes") or ["/"]),
+        "routes": routes,
         "ready_timeout": int(ui_cfg.get("ready_timeout") or 30),
         "wait_ms": int(ui_cfg.get("wait_ms") or 400),
+        "color_schemes": color_schemes,
+        "contrast_check": contrast_check,
+        "strict_contrast": strict_contrast,
     }), encoding="utf-8")
     cmd = "node .aistudio-ui-check/inspect.mjs .aistudio-ui-check/config.json .aistudio-ui-artifacts"
-    r = run_in_sandbox(backend, tree, cmd, timeout, network=False, image=image or cfg.get("check_image"),
+    r = run_in_sandbox(backend, tree, cmd, eff_timeout, network=False, image=image or cfg.get("check_image"),
                        tool_dirs=cfg.get("sandbox_tool_dirs", ()))
     rep_file = art_dir / "report.json"
     report = None

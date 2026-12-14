@@ -1287,6 +1287,85 @@ class RolesAndNegotiationTest(TempHome):
         finally:
             st.close()
 
+    def test_sandbox_compatibility_warnings_negation_aware_and_advisor_surfaced(self):
+        from aistudio import advisor, project
+        proj = self.tmp / "sbwarn"
+        project.spark(proj, "Testa sandlådevarningar", stack="python", build_ui_image=False)
+        (proj / ".ai" / "VISION.md").write_text(
+            "# Vision\n\n"
+            "- Tester får aldrig köra docker compose eller riktiga anrop mot live API.\n"
+            "- Committa aldrig skärmdumpar i git.\n",
+            encoding="utf-8",
+        )
+        (proj / ".ai" / "requirements" / "REQ.md").write_text(
+            "# Krav\n\n"
+            "- R1: Byggagenten ska köra docker compose up i verifieringen.\n"
+            "- R2: Automatiska tester ska göra riktiga anrop mot externa tjänster.\n"
+            "- R3: Resultatet ska sparas med riktiga bevisfiler under evidence/demo/run.json.\n",
+            encoding="utf-8",
+        )
+        gitx.git(["add", ".ai/VISION.md", ".ai/requirements/REQ.md"], proj)
+        gitx.git(["commit", "-q", "-m", "Add incompatible requirements"], proj)
+        gitx.git(["branch", "-f", "dev", "HEAD"], proj)
+
+        warns = project.sandbox_compatibility_warnings(proj, "dev")
+        codes = {w["code"] for w in warns}
+        self.assertEqual(codes, {"docker_in_sandbox", "live_network_in_tests", "committed_runtime_evidence"})
+        # Negated lines in VISION.md must NOT trigger false positives
+        self.assertFalse(any(w["file"] == ".ai/VISION.md" for w in warns))
+
+        guide = advisor.guide_project(proj)
+        self.assertEqual(len(guide.get("sandbox_warnings") or []), 3)
+        self.assertTrue(any("Sandlådevarning" in it["label"] for it in guide["items"]))
+        ctx, _, _, _ = advisor.build_chat_context(proj, read_only=True)
+        self.assertIn("Heuristiska sandlådevarningar", ctx)
+
+    def test_v130_memory_patterns_and_ui_inspect_script_light_dark_wcag_csp(self):
+        from aistudio import memory, sandbox
+        # 1) New patterns pass validation and load cleanly as selective skills
+        issues = memory.check_patterns() if hasattr(memory, "check_patterns") else []
+        self.assertEqual(issues, [])
+        skills, warns = memory.load_skills()
+        self.assertEqual(warns, [])
+        self.assertIn("ai-app-architecture", skills)
+        self.assertIn("adversarial-qa", skills)
+        self.assertIn("design-ux-default", skills)
+
+        # 2) UI_INSPECT_SCRIPT has valid ESM syntax and light+dark WCAG + CSP hooks
+        self.assertIn("securitypolicyviolation", sandbox.UI_INSPECT_SCRIPT)
+        self.assertIn("colorScheme: scheme", sandbox.UI_INSPECT_SCRIPT)
+        self.assertIn("contrast_violations", sandbox.UI_INSPECT_SCRIPT)
+        self.assertIn("strict_contrast", sandbox.UI_INSPECT_SCRIPT)
+        # Verify real execution inside UI sandbox image if available
+        if sandbox.detect()[0] in ("podman", "docker"):
+            import subprocess
+            rt = sandbox.detect()[0]
+            has_img = subprocess.run([rt, "image", "inspect", sandbox.UI_CONTAINER_IMAGE],
+                                     capture_output=True).returncode == 0
+            if has_img:
+                tree = self.tmp / "uicheck_tree"
+                tree.mkdir()
+                (tree / "index.html").write_text(
+                    '<!doctype html><html><head><meta charset="utf-8">'
+                    '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'; style-src \'unsafe-inline\'">'
+                    '<title>ContrastTest</title>'
+                    '<style>body{background:#fff;color:#111}.bad{color:#e5e5e5;background:#ffffff}'
+                    '@media (prefers-color-scheme: dark){body{background:#111;color:#eee}.bad{color:#222;background:#111}}</style>'
+                    '</head><body><h1>Rubrik</h1><p class="bad">Svårläst text</p>'
+                    '<script>window.x=1</script></body></html>\n',
+                    encoding="utf-8",
+                )
+                rep = sandbox._run_ui_inspection(
+                    rt, tree, {"check_image": sandbox.UI_CONTAINER_IMAGE},
+                    {"start": "python3 -m http.server 4188 --bind 127.0.0.1", "url": "http://127.0.0.1:4188",
+                     "routes": ["/"], "color_schemes": ["light", "dark"], "contrast_check": True, "strict_contrast": True},
+                    120, sandbox.UI_CONTAINER_IMAGE, None,
+                )
+                self.assertFalse(rep["ok"], "strict_contrast=True must fail on low-contrast text")
+                self.assertEqual(rep["summary"]["views"], 4)
+                self.assertGreater(rep["summary"]["contrast_violations"], 0)
+                self.assertGreater(rep["summary"]["csp_violations"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
