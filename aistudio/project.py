@@ -469,6 +469,57 @@ def add_goal(path: Path, text: str, review_plan: bool = False) -> str:
     return open_store(cfg["id"]).goal_add(text.strip(), data=data)
 
 
+class GoalConflictError(Fail):
+    """Raised when a goal/question state transition conflicts with its current state (HTTP 409)."""
+
+
+def park_goal(path: Path, gid: str, reason: str = "") -> dict:
+    """Atomically park a queued/blocked/paused goal and close its open non-release questions."""
+    root = path.expanduser().resolve()
+    cfg = load_project(root)
+    if not cfg:
+        root = gitx.toplevel(root)
+        cfg = load_project(root)
+    if not cfg:
+        raise Fail("no project layer (run: aistudio init)")
+    store = open_store(cfg["id"])
+    try:
+        ok, status_or_reason, closed_qids = store.goal_park(gid, reason=reason)
+        if not ok:
+            if status_or_reason == "not_found":
+                raise Fail(f"no goal {gid}")
+            raise GoalConflictError(
+                f"Mål {gid} kan inte parkeras i läget '{status_or_reason}' "
+                "(endast köade, blockerade eller pausade mål kan parkeras)."
+            )
+        return {"ok": True, "goal_id": gid, "status": "parked", "closed_questions": closed_qids}
+    finally:
+        store.close()
+
+
+def unpark_goal(path: Path, gid: str) -> dict:
+    """Atomically unpark a parked goal back to queued/active."""
+    root = path.expanduser().resolve()
+    cfg = load_project(root)
+    if not cfg:
+        root = gitx.toplevel(root)
+        cfg = load_project(root)
+    if not cfg:
+        raise Fail("no project layer (run: aistudio init)")
+    store = open_store(cfg["id"])
+    try:
+        ok, status_or_reason = store.goal_unpark(gid)
+        if not ok:
+            if status_or_reason == "not_found":
+                raise Fail(f"no goal {gid}")
+            raise GoalConflictError(
+                f"Mål {gid} är inte parkerat (aktuellt läge: '{status_or_reason}')."
+            )
+        return {"ok": True, "goal_id": gid, "status": status_or_reason}
+    finally:
+        store.close()
+
+
 def add_task_note(path: Path, tid: str, note: str, unblock: bool = False) -> dict:
     """Attach a product owner guidance note to a task (injected into the builder's next prompt)."""
     clean = (note or "").strip()
@@ -513,6 +564,8 @@ def answer(path: Path, qid: str, text: str | None, accept: bool, apply_release: 
     q = next((x for x in store.questions(None) if x["id"] == qid), None)
     if not q:
         raise Fail(f"no question {qid}")
+    if q.get("status") != "open":
+        raise GoalConflictError(f"{qid} är redan stängd ({q.get('status')}).")
     ans = q["recommendation"] if accept else (text or "")
     store.question_answer(qid, ans)
     if q["kind"] == "budget" and accept and q.get("task"):
@@ -612,7 +665,12 @@ def status(path: Path, as_json: bool = False) -> dict:
             blocking.append(f"{a}: not checked yet (run: aistudio smoke)")
         elif not cap.get("unattended"):
             blocking.append(f"{a}: not cleared for unattended use ({cap.get('auth')})")
-    blocking += [f"{t['id']} {t['status']}: {t['reason']}" for t in tasks if t["status"] in ("blocked", "budget")]
+    parked_goal_ids = {g["id"] for g in goals if g.get("status") == "parked"}
+    blocking += [
+        f"{t['id']} {t['status']}: {t['reason']}"
+        for t in tasks
+        if t["status"] in ("blocked", "budget") and t.get("goal") not in parked_goal_ids
+    ]
     blocking += [f"{q['id']} waits for you: {(q['body'] or {}).get('description', '')}" for q in qs]
     data = {"project": cfg["name"], "root": str(root), "running": running,
             "goals": [{k: g[k] for k in ("id", "title", "status", "replans")} for g in goals],

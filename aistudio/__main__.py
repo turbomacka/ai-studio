@@ -83,6 +83,21 @@ def cmd_goal(a):
     return 0
 
 
+def cmd_park(a):
+    from .project import park_goal
+    res = park_goal(_project(a), a.goal_id, reason=a.reason or "")
+    extra = f" (closed {', '.join(res['closed_questions'])})" if res.get("closed_questions") else ""
+    out(f"{res['goal_id']} parked{extra}")
+    return 0
+
+
+def cmd_unpark(a):
+    from .project import unpark_goal
+    res = unpark_goal(_project(a), a.goal_id)
+    out(f"{res['goal_id']} unparked -> {res['status']}")
+    return 0
+
+
 def cmd_run(a):
     from .conductor import Conductor
     return Conductor(_project(a)).run(max_hours=a.hours, forever=a.forever,
@@ -197,7 +212,14 @@ def cmd_chat(a):
     import json
     from . import advisor
     proj = Path(a.project).expanduser().resolve() if a.project else (Path.cwd() if not a.general else None)
-    message = " ".join(a.message).strip() if getattr(a, "message", None) else ""
+    raw_parts = list(getattr(a, "message", None) or [])
+    use_stdin = bool(getattr(a, "stdin", False)) or raw_parts == ["-"]
+    if use_stdin:
+        message = sys.stdin.read().strip()
+        if not message:
+            raise Fail("empty prompt on stdin")
+    else:
+        message = " ".join(raw_parts).strip()
     if message:
         res = advisor.chat_turn(message, project_path=proj, history=[], agent=a.agent, goal_mode=a.goal)
         if a.json:
@@ -660,6 +682,13 @@ def main(argv=None) -> int:
     s.add_argument("--project")
     s.add_argument("--review-plan", action="store_true",
                    help="pause after planning so you can approve the task list before coding starts")
+    s = add("park", cmd_park, "park a queued, blocked or paused goal and close its non-release questions")
+    s.add_argument("goal_id")
+    s.add_argument("--reason", help="optional reason for parking the goal")
+    s.add_argument("--project")
+    s = add("unpark", cmd_unpark, "re-activate a parked goal")
+    s.add_argument("goal_id")
+    s.add_argument("--project")
     for name, fn, h in (("run", cmd_run, "run the team"), ("resume", cmd_run, "resume after an interruption")):
         s = add(name, fn, h)
         s.add_argument("--project")
@@ -688,7 +717,8 @@ def main(argv=None) -> int:
         s.add_argument("--json", action="store_true")
     for name in ("chat", "ask"):
         s = add(name, cmd_chat, "strictly read-only advisor chat about your project and AI Studio")
-        s.add_argument("message", nargs="*", help="optional one-shot question (omit for interactive chat)")
+        s.add_argument("message", nargs="*", help="optional one-shot question (use '-' or --stdin to read from stdin)")
+        s.add_argument("--stdin", action="store_true", help="read the question from stdin (safe for flags, -> and code)")
         s.add_argument("--project")
         s.add_argument("--agent", choices=["claude", "codex", "gemini"], help="choose a specific advisor model")
         s.add_argument("--general", action="store_true", help="ignore any project in the current directory")

@@ -23,3 +23,8 @@ Dokumentet beskriver vad den byggda versionen preciserar eller tillför i förh�
 * Produktflöden körs som kommandon i sandlådan. Playwright och visuell granskning står först i teamets backlogg.
 * Varje projekt arbetar med en uppgift i taget. Flera projekt kan arbeta samtidigt.
 * Beroenden installeras på nytt vid varje verifiering. En cache per låsfil står i backloggen.
+
+## Tillägg i version 1.2.4
+* **Rådgivare — säker kvothantering och ocommittad-notis:** Lagar `r.reset` (ersätter `r.reset_at`) så kvotgränser registreras i liggaren med graciös fallback i `auto`-läge. Visar enbart antal ocommittade lokala ändringar (`--no-optional-locks`, exponerar aldrig ospårade filnamn).
+* **CLI-säkerhet för prompter:** `aistudio ask` och `aistudio chat` stöder `--stdin` samt `-` så prompter med flaggor, `->` och kodblock aldrig krockar med `argparse`.
+* **Atomisk parkering & återaktivering av mål:** `store.goal_park` / `store.goal_unpark` med `BEGIN IMMEDIATE` CAS-transaktion (`409 Conflict` på `active`/`done`/stängda frågor), automatisk stängning av öppna icke-release-frågor (D6 releasefrågor bevaras alltid), CLI `aistudio park`/`unpark` samt Web UI `/api/goal/park` och `/api/goal/unpark`.

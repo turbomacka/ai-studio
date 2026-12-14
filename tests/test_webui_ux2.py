@@ -170,6 +170,75 @@ class WebUIUX2Tests(unittest.TestCase):
         self.assertEqual(st, 200)
         self.assertFalse(sres["running"])
 
+    def test_goal_park_unpark_atomic_cas_409_and_release_question_preserved(self):
+        st_db = open_store(self.proj_cfg["id"])
+        try:
+            g_blocked = st_db.goal_add("Blockerat mål")
+            st_db.goal_update(g_blocked, status="blocked")
+            q_domain = st_db.question_add("domain", {"description": "Vilken färg?"}, "Blå", False, True, None, goal=g_blocked)
+            q_release = st_db.question_add("release", {"description": "Släpp till main?"}, "Släpp", False, False, None, goal=g_blocked)
+            g_active = st_db.goal_add("Pågående mål")
+            st_db.goal_update(g_active, status="active")
+            g_done = st_db.goal_add("Klart mål")
+            st_db.goal_update(g_done, status="done")
+        finally:
+            st_db.close()
+
+        # Missing CSRF token -> 403
+        code, _ = self._req("POST", "/api/goal/park", body={"project": self.proj_cfg["id"], "goal_id": g_blocked})
+        self.assertEqual(code, 403)
+
+        # Parking active or done goal -> 409 Conflict
+        for forbidden_gid in (g_active, g_done):
+            code, err = self._req("POST", "/api/goal/park",
+                                  body={"project": self.proj_cfg["id"], "goal_id": forbidden_gid},
+                                  headers=self._auth_headers())
+            self.assertEqual(code, 409)
+            self.assertFalse(err["ok"])
+
+        # Parking blocked goal succeeds atomically, closes domain question, preserves D6 release question!
+        code, parked = self._req("POST", "/api/goal/park",
+                                 body={"project": self.proj_cfg["id"], "goal_id": g_blocked, "reason": "Väntar på senare"},
+                                 headers=self._auth_headers())
+        self.assertEqual(code, 200)
+        self.assertEqual(parked["status"], "parked")
+        self.assertEqual(parked["closed_questions"], [q_domain])
+
+        # Answering the closed parked question returns 409 Conflict
+        code, _ = self._req("POST", "/api/answer",
+                            body={"project": self.proj_cfg["id"], "id": q_domain, "accept": True},
+                            headers=self._auth_headers())
+        self.assertEqual(code, 409)
+        code, _ = self._req("POST", "/api/answer/reply",
+                            body={"project": self.proj_cfg["id"], "id": q_domain, "text": "Grön"},
+                            headers=self._auth_headers())
+        self.assertEqual(code, 409)
+
+        # D6 release question is still open!
+        st_db = open_store(self.proj_cfg["id"])
+        try:
+            open_qids = [q["id"] for q in st_db.questions("open")]
+            self.assertIn(q_release, open_qids)
+            self.assertNotIn(q_domain, open_qids)
+        finally:
+            st_db.close()
+
+        # Overview reports parked count cleanly
+        code, ov = self._req("GET", f"/api/overview?project={self.proj_cfg['id']}")
+        self.assertEqual(code, 200)
+        self.assertEqual(ov["counts"]["parked"], 1)
+
+        # Unpark succeeds and restores goal; second unpark returns 409
+        code, unparked = self._req("POST", "/api/goal/unpark",
+                                   body={"project": self.proj_cfg["id"], "goal_id": g_blocked},
+                                   headers=self._auth_headers())
+        self.assertEqual(code, 200)
+        self.assertEqual(unparked["status"], "queued")
+        code, _ = self._req("POST", "/api/goal/unpark",
+                            body={"project": self.proj_cfg["id"], "goal_id": g_blocked},
+                            headers=self._auth_headers())
+        self.assertEqual(code, 409)
+
 
 if __name__ == "__main__":
     unittest.main()

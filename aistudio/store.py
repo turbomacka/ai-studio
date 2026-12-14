@@ -291,6 +291,91 @@ class Store(_Db):
     def goal_update(self, gid: str, **fields) -> None:
         self._update("goals", gid, fields)
 
+    def goal_park(self, gid: str, reason: str = "") -> tuple[bool, str, list[str]]:
+        """Atomically park a queued/blocked/paused goal and close its open non-release questions."""
+        clean_reason = (reason or "").strip()[:300]
+        closed_qids: list[str] = []
+        with self._lock:
+            self.con.execute("BEGIN IMMEDIATE")
+            try:
+                row = self.con.execute("SELECT status, data FROM goals WHERE id=?", (gid,)).fetchone()
+                if not row:
+                    self.con.execute("ROLLBACK")
+                    return False, "not_found", []
+                cur_status = str(row["status"] or "")
+                if cur_status not in ("queued", "blocked", "paused"):
+                    self.con.execute("ROLLBACK")
+                    return False, cur_status, []
+                try:
+                    gdata = json.loads(row["data"]) if isinstance(row["data"], str) and row["data"] else {}
+                except ValueError:
+                    gdata = {}
+                if not isinstance(gdata, dict):
+                    gdata = {}
+                gdata["parked_from"] = cur_status
+                if clean_reason:
+                    gdata["park_reason"] = clean_reason
+                cur = self.con.execute(
+                    "UPDATE goals SET status='parked', updated=?, data=? WHERE id=? AND status IN ('queued', 'blocked', 'paused')",
+                    (time.time(), json.dumps(gdata), gid),
+                )
+                if cur.rowcount != 1:
+                    self.con.execute("ROLLBACK")
+                    return False, cur_status, []
+                qrows = self.con.execute(
+                    "SELECT id FROM questions WHERE goal=? AND status='open' AND kind != 'release' ORDER BY ts",
+                    (gid,),
+                ).fetchall()
+                closed_qids = [str(q["id"]) for q in qrows]
+                if closed_qids:
+                    close_note = f"Stängd automatiskt när mål {gid} parkerades" + (f": {clean_reason}" if clean_reason else ".")
+                    self.con.execute(
+                        "UPDATE questions SET status='closed_parked', answer=? WHERE goal=? AND status='open' AND kind != 'release'",
+                        (close_note, gid),
+                    )
+                self.con.execute("COMMIT")
+            except Exception:
+                self.con.execute("ROLLBACK")
+                raise
+        self.event("goal_parked", gid, reason=clean_reason, closed_questions=closed_qids)
+        return True, "parked", closed_qids
+
+    def goal_unpark(self, gid: str) -> tuple[bool, str]:
+        """Atomically unpark a parked goal back to active (if already planned) or queued."""
+        with self._lock:
+            self.con.execute("BEGIN IMMEDIATE")
+            try:
+                row = self.con.execute("SELECT status, trusted_ref, data FROM goals WHERE id=?", (gid,)).fetchone()
+                if not row:
+                    self.con.execute("ROLLBACK")
+                    return False, "not_found"
+                cur_status = str(row["status"] or "")
+                if cur_status != "parked":
+                    self.con.execute("ROLLBACK")
+                    return False, cur_status
+                try:
+                    gdata = json.loads(row["data"]) if isinstance(row["data"], str) and row["data"] else {}
+                except ValueError:
+                    gdata = {}
+                if not isinstance(gdata, dict):
+                    gdata = {}
+                prev = str(gdata.pop("parked_from", "") or "")
+                gdata.pop("park_reason", None)
+                next_status = "active" if (row["trusted_ref"] and prev != "queued") else "queued"
+                cur = self.con.execute(
+                    "UPDATE goals SET status=?, updated=?, data=? WHERE id=? AND status='parked'",
+                    (next_status, time.time(), json.dumps(gdata), gid),
+                )
+                if cur.rowcount != 1:
+                    self.con.execute("ROLLBACK")
+                    return False, cur_status
+                self.con.execute("COMMIT")
+            except Exception:
+                self.con.execute("ROLLBACK")
+                raise
+        self.event("goal_unparked", gid, restored_status=next_status)
+        return True, next_status
+
     def task_add(self, goal: str, title: str, tier: str, contract_sha: str, data: dict) -> str:
         with self._lock:
             tid, n = self.next_id("tasks", "T")

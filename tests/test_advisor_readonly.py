@@ -208,3 +208,102 @@ class ReadOnlyAdvisorTest(unittest.TestCase):
             self.assertIn("80/20", prompt_text)
             self.assertNotIn(obs_canary, prompt_text)
             self.assertNotIn(secret_val, prompt_text)
+
+    def test_quota_uses_reset_without_crash_auto_fallback_and_pinned_stop(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            studio_home = base / "home"
+            write_json(studio_home / "config.json", {
+                "mandate": {"claude": True, "codex": True},
+                "security_exceptions": {"claude": "test", "codex": "test"},
+                "roles": {"chat": ["claude", "codex"]},
+            })
+            led = Ledger(studio_home / "ledger.db")
+            try:
+                led.set_capability("claude", "1.0", "ok", True, {})
+                led.set_capability("codex", "1.0", "ok", True, {})
+            finally:
+                led.close()
+
+            calls = []
+            reset_ts = 9999999999.0
+
+            def fake_make(name, _cfg):
+                class _Ad:
+                    def installed(self):
+                        return True
+
+                    def invoke(self, role, write, prompt, cwd, timeout, schema):
+                        calls.append(name)
+                        if name == "claude":
+                            return adapters.AgentResult(
+                                "claude", role, False, kind="quota", reset=reset_ts, detail="5-hour limit reached"
+                            )
+                        return adapters.AgentResult("codex", role, True, text="Fallback answer from codex")
+                return _Ad()
+
+            with patch.dict(os.environ, {"AISTUDIO_HOME": str(studio_home)}), \
+                    patch.object(adapters, "make", side_effect=fake_make):
+                # 1) Pinned mode: pinned claude returns clean quota error without silently switching to codex, and records cooldown from r.reset!
+                res_pin = advisor.chat_turn("Hej pinnad", project_path=None, agent="claude", read_only=False)
+                self.assertFalse(res_pin["ok"])
+                self.assertEqual(calls, ["claude"])
+                self.assertIn("quota", res_pin["error"])
+                led2 = Ledger(studio_home / "ledger.db")
+                try:
+                    self.assertEqual(led2.quota_until("claude"), reset_ts)
+                    # Clear cooldown to test auto-mode live fallback on quota hit
+                    led2.con.execute("DELETE FROM quota")
+                finally:
+                    led2.close()
+
+                # 2) Auto mode: claude hits quota -> records cooldown via r.reset (no AttributeError!) and falls back to codex
+                calls.clear()
+                res_auto = advisor.chat_turn("Hej auto", project_path=None, agent=None, read_only=False)
+                self.assertTrue(res_auto["ok"])
+                self.assertEqual(res_auto["agent"], "codex")
+                self.assertEqual(calls, ["claude", "codex"])
+                led3 = Ledger(studio_home / "ledger.db")
+                try:
+                    self.assertEqual(led3.quota_until("claude"), reset_ts)
+                finally:
+                    led3.close()
+
+    def test_dirty_files_generic_notice_never_leaks_untracked_filenames(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "project"
+            root.mkdir()
+            gitx.git(["init", "-b", "main"], root)
+            write_json(root / ".ai" / "project.json", {"id": "dirty-proj", "name": "DirtyDemo"})
+            gitx.git(["add", "."], root)
+            gitx.git(["commit", "-m", "init"], root)
+            secret_file = ".env.secret_canary_9911"
+            (root / secret_file).write_text("API_KEY=supersecret\n", encoding="utf-8")
+
+            studio_home = base / "home"
+            write_json(studio_home / "config.json", {
+                "mandate": {"codex": True},
+                "security_exceptions": {"codex": "test"},
+            })
+            before_root = tree_digest(root)
+            captured = []
+
+            class CaptureAd:
+                def installed(self):
+                    return True
+
+                def invoke(self, role, write, prompt, cwd, timeout, schema):
+                    captured.append(prompt)
+                    return adapters.AgentResult("codex", role, True, text="OK")
+
+            with patch.dict(os.environ, {"AISTUDIO_HOME": str(studio_home)}), \
+                    patch.object(adapters, "make", return_value=CaptureAd()):
+                res = advisor.chat_turn("Status?", project_path=root, agent="codex", read_only=True)
+
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["dirty_files"], 1)
+            self.assertEqual(tree_digest(root), before_root)
+            self.assertIn("1 lokala ocommittade ändringar", captured[0])
+            self.assertNotIn(secret_file, captured[0])
+            self.assertNotIn(secret_file, repr(res))

@@ -73,10 +73,12 @@ PUBLIC_FIELDS = {
     "/api/answer": {"ok": bool, "message": str},
     "/api/answer/reply": {"ok": bool, "message": str},
     "/api/chat": {
-        "ok": bool, "agent": str, "reply": str, "error": str,
+        "ok": bool, "agent": str, "reply": str, "error": str, "dirty_files": int,
         "proposal": {"title": str, "text": str, "why": str},
     },
     "/api/goal": {"ok": bool, "goal_id": str},
+    "/api/goal/park": {"ok": bool, "goal_id": str, "status": str, "closed_questions": [str]},
+    "/api/goal/unpark": {"ok": bool, "goal_id": str, "status": str},
     "/api/spark": {"ok": bool, "id": str, "name": str, "path": str},
     "/api/roles": {
         "ok": bool, "status": str, "reason": str, "mode": str,
@@ -93,7 +95,7 @@ PUBLIC_FIELDS = {
     "/api/overview": {
         "ok": bool, "empty": bool, "message": str, "id": str, "name": str, "running": bool,
         "counts": dict.fromkeys(
-            ("done", "active", "queued", "verified", "release_approved", "blocked", "open_questions"),
+            ("done", "active", "queued", "verified", "release_approved", "blocked", "parked", "open_questions"),
             int,
         ),
         "goals": [_WORK_ITEM], "tasks": [_WORK_ITEM],
@@ -575,6 +577,8 @@ _EVENT_LABELS = {
     "ideated": "Nya förslag skapade",
     "audited": "Granskning klar",
     "goal_queued": "Nytt mål i kö",
+    "goal_parked": "Mål parkerat",
+    "goal_unparked": "Mål återaktiverat",
     "question": "Ny fråga i inkorgen",
     "replanned": "Uppgift delad via omplanering",
     "verified_cached": "Verifiering återanvänd från cache",
@@ -1258,7 +1262,10 @@ def _answer(server, body):
     if not isinstance(qid, str) or not 1 <= len(qid) <= 64 or type(accept) is not bool:
         raise _HttpError(400, _INVALID_REQUEST)
     root, _ = _resolve_project(server, body.get("project"))
-    message = project.answer(root, qid, None, accept=accept, apply_release=accept)
+    try:
+        message = project.answer(root, qid, None, accept=accept, apply_release=accept)
+    except project.GoalConflictError as exc:
+        raise _HttpError(409, str(exc)) from None
     return 200, "/api/answer", {"ok": True, "message": message}
 
 
@@ -1275,7 +1282,10 @@ def _answer_reply(server, body):
     if not isinstance(text, str) or not text.strip() or len(text) > 4000:
         raise _HttpError(400, _INVALID_REQUEST)
     root, _ = _resolve_project(server, body.get("project"))
-    message = project.answer(root, qid, text.strip(), accept=False, apply_release=False)
+    try:
+        message = project.answer(root, qid, text.strip(), accept=False, apply_release=False)
+    except project.GoalConflictError as exc:
+        raise _HttpError(409, str(exc)) from None
     return 200, "/api/answer/reply", {"ok": True, "message": message}
 
 
@@ -1354,7 +1364,12 @@ def _chat(server, body):
     result = advisor.chat_turn(
         message, root, turns, None if agent == "auto" else agent, goal_mode, read_only=True,
     )
-    payload = {"ok": result["ok"], "agent": result.get("agent", ""), "reply": result.get("reply", "")}
+    payload = {
+        "ok": result["ok"],
+        "agent": result.get("agent", ""),
+        "reply": result.get("reply", ""),
+        "dirty_files": int(result.get("dirty_files") or 0),
+    }
     if not result["ok"]:
         error = result.get("error")
         payload["error"] = error if isinstance(error, str) and error else _CHAT_FAILED
@@ -1388,6 +1403,37 @@ def _goal(server, body):
 
 
 _goal.fail_message = "Målet kunde inte sparas."
+
+
+def _goal_park(server, body):
+    gid = body.get("goal_id", body.get("id"))
+    reason = body.get("reason", "")
+    if not isinstance(gid, str) or not 1 <= len(gid) <= 64 or not isinstance(reason, str) or len(reason) > 400:
+        raise _HttpError(400, _INVALID_REQUEST)
+    root, _ = _resolve_project(server, body.get("project"))
+    try:
+        res = project.park_goal(root, gid, reason=reason)
+    except project.GoalConflictError as exc:
+        raise _HttpError(409, str(exc)) from None
+    return 200, "/api/goal/park", res
+
+
+_goal_park.fail_message = "Målet kunde inte parkeras."
+
+
+def _goal_unpark(server, body):
+    gid = body.get("goal_id", body.get("id"))
+    if not isinstance(gid, str) or not 1 <= len(gid) <= 64:
+        raise _HttpError(400, _INVALID_REQUEST)
+    root, _ = _resolve_project(server, body.get("project"))
+    try:
+        res = project.unpark_goal(root, gid)
+    except project.GoalConflictError as exc:
+        raise _HttpError(409, str(exc)) from None
+    return 200, "/api/goal/unpark", res
+
+
+_goal_unpark.fail_message = "Målet kunde inte återaktiveras."
 
 
 def _spark(server, body):
@@ -1967,6 +2013,8 @@ POST_ROUTES = {
     "/api/local": _local_post,
     "/api/chat": _chat,
     "/api/goal": _goal,
+    "/api/goal/park": _goal_park,
+    "/api/goal/unpark": _goal_unpark,
     "/api/spark": _spark,
     "/api/workspace": _workspace_set,
     "/api/projects/open": _projects_open,
@@ -4200,6 +4248,45 @@ function renderRows(kind, items, emptyText) {
         chip.dataset.status = item.status;
         chip.textContent = item.status;
         row.cells[1].replaceChildren(chip);
+        if (kind === "goal" && ["queued", "blocked", "paused"].includes(item.status)) {
+            const pbtn = document.createElement("button");
+            pbtn.type = "button";
+            pbtn.className = "btn-soft goal-action";
+            pbtn.dataset.testid = "park-goal-" + item.id;
+            pbtn.textContent = "Parkera";
+            pbtn.style.marginLeft = "8px";
+            pbtn.addEventListener("click", async () => {
+                pbtn.disabled = true;
+                try {
+                    await postJSON("/api/goal/park", {project: picker.value, goal_id: item.id}, "Målet kunde inte parkeras.");
+                    showToast("Mål " + item.id + " parkerades.");
+                    requestRefresh("mutation");
+                } catch (err) {
+                    showToast(err.message);
+                    pbtn.disabled = false;
+                }
+            });
+            row.cells[1].append(pbtn);
+        } else if (kind === "goal" && item.status === "parked") {
+            const ubtn = document.createElement("button");
+            ubtn.type = "button";
+            ubtn.className = "btn-soft goal-action";
+            ubtn.dataset.testid = "unpark-goal-" + item.id;
+            ubtn.textContent = "Återaktivera";
+            ubtn.style.marginLeft = "8px";
+            ubtn.addEventListener("click", async () => {
+                ubtn.disabled = true;
+                try {
+                    await postJSON("/api/goal/unpark", {project: picker.value, goal_id: item.id}, "Målet kunde inte återaktiveras.");
+                    showToast("Mål " + item.id + " återaktiverades.");
+                    requestRefresh("mutation");
+                } catch (err) {
+                    showToast(err.message);
+                    ubtn.disabled = false;
+                }
+            });
+            row.cells[1].append(ubtn);
+        }
         if (kind === "task") {
             row.title = "Klicka för att visa kontrakt, händelser och lämna vägledning";
             row.addEventListener("click", () => openTaskDrawer(picker.value, item.id));
@@ -6349,7 +6436,9 @@ async function sendChat(text, goalModeRequested) {
             card.hidden = false;
             scrollChatBottom();
         }
-        status.textContent = "";
+        status.textContent = data.dirty_files > 0
+            ? "Obs: projektet har " + numberFormat.format(data.dirty_files) + " ocommittad(e) lokal(a) ändring(ar) som rådgivaren inte ser (läser senaste commit)."
+            : "";
     } catch {
         if (context === chatContext) {
             setChatTyping(false);

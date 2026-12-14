@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import shlex
 import sqlite3
+import subprocess
 import tempfile
 from contextlib import closing
 from pathlib import Path
@@ -76,6 +77,27 @@ def _find_project(path: Path | None) -> tuple[Path | None, dict | None]:
     except Fail:
         return None, None
     return root, load_project(root)
+
+
+def _count_dirty_files(root: Path | None) -> int:
+    """Safely count uncommitted changes without touching .git/index or leaking any filenames."""
+    if root is None or not (root / ".git").exists():
+        return 0
+    try:
+        cp = subprocess.run(
+            ["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null",
+             "--no-optional-locks", "status", "--porcelain"],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return 0
+    if cp.returncode != 0:
+        return 0
+    return sum(1 for ln in cp.stdout.splitlines() if ln.strip())
 
 
 def preview_hints(root: Path, pcfg: dict | None = None) -> dict | None:
@@ -244,6 +266,7 @@ def guide_project(path: Path | None = None) -> dict:
     active_goals = [g for g in goals if g["status"] == "active"]
     queued_goals = [g for g in goals if g["status"] == "queued"]
     blocked_goals = [g for g in goals if g["status"] == "blocked"]
+    parked_goals = [g for g in goals if g["status"] == "parked"]
     done_goals = [g for g in goals if g["status"] == "done"]
 
     rel_qs = [q for q in qs if q["kind"] == "release"]
@@ -263,6 +286,8 @@ def guide_project(path: Path | None = None) -> dict:
         summary = f"{cfg['name']} är pausat och väntar på beslut från dig."
     elif done_goals:
         summary = f"{cfg['name']} är klart och släppt till {main_br} ({len(done_goals)} mål klara; {len(proposal_qs)} öppna förslag)."
+    elif parked_goals:
+        summary = f"{cfg['name']} har {len(parked_goals)} parkerat mål och inga aktiva mål i kön."
     else:
         summary = f"{cfg['name']} är redo men har inga mål i kön ännu."
 
@@ -360,6 +385,7 @@ def guide_project(path: Path | None = None) -> dict:
             "verified": len(verified_goals),
             "release_approved": len(release_approved),
             "blocked": len(blocked_goals),
+            "parked": len(parked_goals),
             "open_questions": len(qs),
         },
         "summary": summary,
@@ -643,7 +669,13 @@ def build_chat_context(path: Path | None = None, *,
         f"- Automatisk release (D6): {'på (accepted)' if env['auto_release'] else 'av (open — kräver godkännande)'}",
     ]
     ref = None
+    dirty_files = _count_dirty_files(root) if root else 0
     if root:
+        if dirty_files > 0:
+            parts.append(
+                f"- Obs: arbetskopian har {dirty_files} lokala ocommittade ändringar som rådgivaren inte ser "
+                "(rådgivaren läser alltid senaste committade version)."
+            )
         if cfg:
             snap = _read_store_snapshot(cfg["id"])
             store = None if read_only else open_store(cfg["id"])
@@ -772,6 +804,7 @@ def chat_turn(message: str, project_path: Path | None = None, history: list | No
         ledger = open_ledger()
         chosen, order = pick_chat_agent(preferred=agent, ucfg=ucfg)
         context_text, root, ref, cfg = build_chat_context(project_path)
+    dirty_files = _count_dirty_files(root) if root else 0
     prompt_text = prompts.chat(context_text, history or [], message, goal_mode=goal_mode)
     schema = prompts.CHAT_GOAL_SCHEMA if goal_mode else None
     role = "chat_goal" if goal_mode else "chat"
@@ -813,10 +846,11 @@ def chat_turn(message: str, project_path: Path | None = None, history: list | No
                         "structured": r.structured,
                         "secs": round(r.secs, 2),
                         "project": cfg["name"] if cfg else (root.name if root else ""),
+                        "dirty_files": dirty_files,
                     }
                 last_err = f"{cand} {r.kind}: {r.detail[:240]}"
                 if ledger is not None and r.kind == "quota":
-                    until = r.reset_at or (now() + 1800)
+                    until = r.reset or (now() + 1800)
                     ledger.cooldown(cand, until, r.detail[:200])
                 if agent:  # user explicitly pinned this agent; do not silently switch
                     break
@@ -829,6 +863,7 @@ def chat_turn(message: str, project_path: Path | None = None, history: list | No
         "reply": "",
         "structured": None,
         "error": last_err or "no agent responded",
+        "dirty_files": dirty_files,
     }
 
 

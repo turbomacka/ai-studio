@@ -1240,6 +1240,53 @@ class RolesAndNegotiationTest(TempHome):
             self.assertEqual((g2.get("data") or {}).get("extra_replans"), 1)
             self.assertEqual(c.store.task(tid)["status"], "doing")
 
+    def test_ask_stdin_and_dash_accept_flags_arrows_and_code(self):
+        import io
+        from unittest.mock import patch
+        from aistudio import advisor
+        from aistudio.__main__ import main
+
+        tricky = "--flag-like -> arrow\n```js\nconst x = a -> b;\n```\n"
+        captured = []
+
+        def fake_turn(msg, **_kw):
+            captured.append(msg)
+            return {"ok": True, "agent": "codex", "reply": "Svar OK", "dirty_files": 0}
+
+        with patch.object(advisor, "chat_turn", side_effect=fake_turn):
+            with patch("sys.stdin", io.StringIO(tricky)):
+                rc1 = main(["ask", "--stdin", "--general"])
+            with patch("sys.stdin", io.StringIO(tricky)):
+                rc2 = main(["ask", "--general", "-"])
+            with patch("sys.stdin", io.StringIO("   \n")):
+                rc3 = main(["ask", "--stdin", "--general"])
+
+        self.assertEqual((rc1, rc2, rc3), (0, 0, 2))
+        self.assertEqual(captured, [tricky.strip(), tricky.strip()])
+
+    def test_cli_park_and_unpark_goal(self):
+        from aistudio import project
+        from aistudio.__main__ import main
+        from aistudio.conductor import open_store
+
+        proj = self.tmp / "parkcli"
+        project.spark(proj, "Mål att parkera", stack="python", build_ui_image=False)
+        cfg = json.loads((proj / ".ai" / "project.json").read_text(encoding="utf-8"))
+        rc_park = main(["park", "G-001", "--reason", "Pausar", "--project", str(proj)])
+        self.assertEqual(rc_park, 0)
+        st = open_store(cfg["id"])
+        try:
+            self.assertEqual(st.goal("G-001")["status"], "parked")
+        finally:
+            st.close()
+        rc_unpark = main(["unpark", "G-001", "--project", str(proj)])
+        self.assertEqual(rc_unpark, 0)
+        st = open_store(cfg["id"])
+        try:
+            self.assertEqual(st.goal("G-001")["status"], "queued")
+        finally:
+            st.close()
+
 
 if __name__ == "__main__":
     unittest.main()
