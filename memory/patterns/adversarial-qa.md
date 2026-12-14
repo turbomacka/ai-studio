@@ -5,7 +5,7 @@ provenance: AI Studio 1.3.0 distilled from multi-round blind holdout QA methodol
 verified: unit tests, schema checks and 30 blind holdout scenarios
 sensitivity_checked: yes
 roles: [plan, test, review, product, audit]
-paths: ["tests/**", "test/**", "*qa*", "*check*", "*verify*", "*guardrail*", "*eval*"]
+paths: ["*qa*", "*eval*", "*holdout*", "*guardrail*", "*verifier*"]
 summary: Semantisk riktningsinversion, exekverbara regelexempel i manifestkontroll, oberoende fullständighetsgrind och frysta blinda holdout-tester.
 ---
 

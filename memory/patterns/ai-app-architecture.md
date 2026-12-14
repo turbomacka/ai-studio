@@ -5,7 +5,7 @@ provenance: AI Studio 1.3.0 distilled from multi-round production builds and bli
 verified: unit tests, schema checks and 30 blind holdout scenarios
 sensitivity_checked: yes
 roles: [plan, build, review, audit]
-paths: ["src/**", "app/**", "demo/**", "server/**", "api/**", "*llm*", "*assistant*", "*agent*", "*guardrail*", "*rag*"]
+paths: ["*llm*", "*assistant*", "*agent*", "*guardrail*", "*rag*", "*prompt*", "*mcp*"]
 summary: Två-fas verktygsanrop (Observe-Result-Then-Reply), state-first 2-lagers kontext, strikt typade verktygsscheman och separation mellan deterministisk regelmotor och LLM.
 ---
 

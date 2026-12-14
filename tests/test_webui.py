@@ -106,11 +106,11 @@ class WebUIPostTests(unittest.TestCase):
     def test_csrf_matrix_rejects_before_dispatch_on_all_post_routes(self):
         routes = (
             "/api/answer", "/api/answer/reply", "/api/roles/mode", "/api/roles/set", "/api/roles/negotiate",
-            "/api/chat", "/api/goal", "/api/spark",
+            "/api/chat", "/api/goal", "/api/goal/park", "/api/goal/unpark", "/api/spark",
             "/api/workspace", "/api/projects/open", "/api/projects/import", "/api/run/start", "/api/run/stop",
             "/api/task/note", "/api/preview/start", "/api/preview/stop", "/api/brief", "/api/editor/open",
             "/api/remote/config", "/api/notify/test",
-            "/api/roles/models", "/api/local",
+            "/api/roles/models", "/api/review/config", "/api/local",
             "/api/github/connect", "/api/github/sync", "/api/github/push", "/api/github/pr",
             "/api/github/upload", "/api/github/settings", "/api/github/disconnect",
             "/api/github/auth/start", "/api/github/auth/cancel",
@@ -262,11 +262,11 @@ class WebUIPostTests(unittest.TestCase):
     def test_routes_return_404_before_reading_the_body(self):
         self.assertEqual(set(webui.POST_ROUTES), {
             "/api/answer", "/api/answer/reply", "/api/roles/mode", "/api/roles/set", "/api/roles/negotiate",
-            "/api/chat", "/api/goal", "/api/spark",
+            "/api/chat", "/api/goal", "/api/goal/park", "/api/goal/unpark", "/api/spark",
             "/api/workspace", "/api/projects/open", "/api/projects/import", "/api/run/start", "/api/run/stop",
             "/api/task/note", "/api/preview/start", "/api/preview/stop", "/api/brief", "/api/editor/open",
             "/api/remote/config", "/api/notify/test",
-            "/api/roles/models", "/api/local",
+            "/api/roles/models", "/api/review/config", "/api/local",
             "/api/github/connect", "/api/github/sync", "/api/github/push", "/api/github/pr",
             "/api/github/upload", "/api/github/settings", "/api/github/disconnect",
             "/api/github/auth/start", "/api/github/auth/cancel",
@@ -566,7 +566,7 @@ class WebUIGoalAndSparkTests(unittest.TestCase):
             turn.assert_not_called()
 
             self.assertEqual(self.call_api(endpoint, {**payload, "ignored": True}), {
-                "ok": True, "agent": "codex", "reply": "Ett svar",
+                "ok": True, "agent": "codex", "reply": "Ett svar", "dirty_files": 0,
             })
             turn.assert_called_once_with(payload["message"], None, turns, None, False, read_only=True)
             for agent in ("claude", "codex", "gemini"):
@@ -640,7 +640,7 @@ class WebUIGoalAndSparkTests(unittest.TestCase):
             })
             self.assertEqual(snapshot(), before)
             self.assertEqual(self.call_api("/api/chat", payload), {
-                "ok": False, "agent": "codex", "reply": "", "error": "codex quota: Kvoten är förbrukad",
+                "ok": False, "agent": "codex", "reply": "", "error": "codex quota: Kvoten är förbrukad", "dirty_files": 0,
             })
             self.assertEqual(snapshot(), before)
             self.assertEqual(adapter.invoke.call_count, 2)
@@ -685,7 +685,7 @@ class WebUIGoalAndSparkTests(unittest.TestCase):
         for stub in cases:
             with stub:
                 data = self.call_api("/api/chat", payload)
-                self.assertEqual(set(data), {"ok", "agent", "reply", "proposal"})
+                self.assertEqual(set(data), {"ok", "agent", "reply", "proposal", "dirty_files"})
                 redacted = " ".join(["[REDACTED]"] * (len(SECRETS) + 2))
                 self.assertEqual(data["reply"], redacted)
                 self.assertEqual(data["proposal"], dict.fromkeys(("title", "text", "why"), redacted))
@@ -2118,7 +2118,7 @@ class WebUIServerTests(unittest.TestCase):
             self.assertEqual(data["id"], project_id)
             self.assertEqual(data["counts"], {
                 "done": 0, "active": 0, "queued": 1, "verified": 0,
-                "release_approved": 0, "blocked": 0, "open_questions": 0,
+                "release_approved": 0, "blocked": 0, "parked": 0, "open_questions": 0,
             })
             labels = {item["label"] for item in data["items"]}
             self.assertIn("Starta teamet för att bygga vidare", labels)
