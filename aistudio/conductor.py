@@ -947,7 +947,7 @@ class Conductor:
                         self.store.task_update(other["id"], data=odata)
                         self.store.event("depends_rewired", g["id"], other["id"],
                                          replaced=replaced_task, now_depends=odata["depends"])
-            self.store.goal_update(g["id"], status="active", trusted_ref=new)
+            self.store.goal_activate_if_not_parked(g["id"], new)
             self.store.event("plan_locked", g["id"], trusted_ref=new, tasks=new_ids)
             return ""
         return f"{self.integ} kept moving while the plan was locked"
@@ -1174,33 +1174,46 @@ class Conductor:
 
             # Worker threads execute ONLY ad.invoke(...) — zero SQLite/ledger writes!
             raw_outcomes: dict[str, adapters.AgentResult] = {}
+            outcome_lock = threading.Lock()
+            timed_out_agents: set[str] = set()
 
             def _worker(ag_name, adapter_obj, snap_path):
                 try:
-                    raw_outcomes[ag_name] = adapter_obj.invoke(
+                    r = adapter_obj.invoke(
                         "review", False, prompt_text, snap_path, timeout, prompts.REVIEW_SCHEMA
                     )
                 except Exception as exc:  # defensive capture so main thread records clean failure
-                    raw_outcomes[ag_name] = adapters.AgentResult(
+                    r = adapters.AgentResult(
                         ag_name, "review", False, kind="error", detail=f"worker exception: {exc}"
                     )
+                with outcome_lock:
+                    if ag_name not in timed_out_agents:
+                        raw_outcomes[ag_name] = r
 
             threads = []
-            for ag, _op_key, ad, snap_dir, _m, _e in jobs:
+            for ag, op_key, ad, snap_dir, _m, _e in jobs:
+                self._live.begin(op_key, ag, "review", t["id"])
                 th = threading.Thread(target=_worker, args=(ag, ad, snap_dir), daemon=True, name=f"rev-{ag}")
                 th.start()
-                threads.append((ag, th))
-            for ag, th in threads:
+                threads.append((ag, op_key, th))
+            for ag, op_key, th in threads:
                 th.join(timeout=timeout + 30.0)
-                if th.is_alive():
-                    raw_outcomes.setdefault(
-                        ag, adapters.AgentResult(ag, "review", False, kind="timeout", detail="parallel review thread timed out")
-                    )
+                with outcome_lock:
+                    if th.is_alive() and ag not in raw_outcomes:
+                        timed_out_agents.add(ag)
+                        raw_outcomes[ag] = adapters.AgentResult(
+                            ag, "review", False, kind="timeout", detail="parallel review thread timed out"
+                        )
+                    r_done = raw_outcomes.get(ag)
+                done_txt = f"Klar ({r_done.secs:.0f} s)" if (r_done and r_done.ok) else f"Avbruten ({(r_done.kind if r_done else 'fel') or 'fel'})"
+                self._live.end(op_key, ag, "review", t["id"], done_txt)
 
-        # Main thread ONLY: sequential SQLite/ledger writes in deterministic [a1, a2] order
+        # Main thread ONLY: integrity check + sequential SQLite/ledger writes in deterministic [a1, a2] order
+        self.engine_check()
         final_results: dict[str, dict] = {}
         for ag, op_key, _ad, _snap_dir, model_ov, effort_ov in jobs:
-            res = raw_outcomes.get(ag) or adapters.AgentResult(ag, "review", False, kind="error", detail="no result")
+            with outcome_lock:
+                res = raw_outcomes.get(ag) or adapters.AgentResult(ag, "review", False, kind="error", detail="no result")
             if model_ov:
                 res.usage.setdefault("requested_model", model_ov)
             if effort_ov:
@@ -1226,6 +1239,12 @@ class Conductor:
                 elif res.kind in ("auth", "network", "timeout", "error"):
                     pause = {"auth": 6 * 3600, "network": 600, "timeout": 300, "error": 300}[res.kind]
                     self.ledger.cooldown(ag, now() + pause, f"{res.kind} during review")
+                    if res.kind == "auth":
+                        self.ask("login", {"description": f"{ag} is not signed in, so AI Studio cannot use it.",
+                                           "consequence": "Work continues with the other agents.",
+                                           "continues": "All tasks that other agents can do."},
+                                 recommendation=f"Sign in again: see MANUAL.md, step for {ag}.",
+                                 within_mandate=False, reversible=True, goal=g["id"], task=t["id"], once_key=f"login:{ag}")
             self.store.op_end(op_key, "done" if res.ok else "failed", result_dict)
             final_results[ag] = result_dict
 
@@ -1263,20 +1282,22 @@ class Conductor:
                 merged_blockers.append(self._tag_blocker(ag, b))
         verdict = "CHANGES" if (any_changes or merged_blockers) else "APPROVE"
         ok_agents = [ag for ag, _ in succeeded]
-        self.store.event("review", g["id"], t["id"], reviewer=",".join(ok_agents), reviewers=ok_agents,
+        self.store.event("review", g["id"], t["id"], reviewer=ok_agents[0], reviewers=ok_agents,
                          verdict=verdict, effective=verdict, blockers=len(merged_blockers),
                          parallel=not degraded, degraded=degraded)
         return verdict, {"blockers": merged_blockers, "reviewer": ok_agents[0], "reviewers": ok_agents, "diff": diff_text}
 
     def arbitrate(self, t: dict, g: dict, wt: Path, blockers: list, disputes: dict, reviewer: str,
-                  diff_text: str) -> list:
-        """Settle disputed blockers on evidence with a third model. Returns the blockers that still stand."""
+                  diff_text: str, reviewers: list | None = None) -> list:
+        """Settle disputed blockers on evidence with an independent model (excluding all builders & reviewers)."""
         standing = []
+        rev_set = set(reviewers or ()) | ({reviewer} if reviewer else set())
         for i, b in enumerate(blockers, start=1):
             if i not in disputes:
                 standing.append(b)
                 continue
-            exclude = set(t.get("builders") or []) | {reviewer}
+            b_rev = {b["reviewer"]} if isinstance(b, dict) and b.get("reviewer") else set()
+            exclude = set(t.get("builders") or []) | rev_set | b_rev
             res, why, agent = self.run_role("arbitrate", lambda a: prompts.arbitrate(t, b, disputes[i], diff_text),
                                             wt, False, g["id"], t["id"], f"arbitrate:{t['id']}:{t.get('rounds')}:{i}",
                                             exclude=exclude, schema=prompts.ARBITRATION_SCHEMA)
@@ -1366,7 +1387,8 @@ class Conductor:
                 if st != "ok":
                     return self.handle(t, g, st, marks)
                 if marks["disputes"]:
-                    standing = self.arbitrate(t, g, wt, blockers, marks["disputes"], info["reviewer"], info["diff"])
+                    standing = self.arbitrate(t, g, wt, blockers, marks["disputes"], info["reviewer"], info["diff"],
+                                              reviewers=info.get("reviewers"))
                     if not standing and gitx.rev(wt, "HEAD") == head_before:
                         data["approved_at"] = head_before
                         self.store.event("approved_by_arbitration", g["id"], t["id"], commit=head_before)
@@ -1939,6 +1961,10 @@ class Conductor:
                 self.store.charge(self.chain(op["task"], op["goal"]), seconds=timeout)  # conservative, never refunded
             self.store.op_end(op["key"], "interrupted", {"ok": False, "kind": "interrupted"})
             self.store.event("recovered", op["goal"], op["task"], op=op["key"])
+        for g in self.store.goals("planning"):
+            if not g.get("trusted_ref"):
+                self.store.goal_update(g["id"], status="queued")
+                self.store.event("recovered", g["id"], reason="interrupted during planning")
         for t in self.store.tasks():
             if t["status"] == "doing" and t["stage"] == "integrate" and t.get("branch"):
                 tip = gitx.try_rev(self.root, t["branch"])
@@ -2049,6 +2075,8 @@ class Conductor:
                         if self.forever and self.idle_wait("an answer about the starting point"):
                             continue
                         return 3
+                    if not self.store.goal_claim_for_planning(q["id"]):
+                        continue
                     self.ensure_budgets(q["id"])
                     err = self.plan_goal(q)
                     if err:

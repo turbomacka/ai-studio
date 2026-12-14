@@ -504,7 +504,7 @@ def negotiate_roles(project_path: Path, goal_id: str = "", goal_title: str = "",
                     "agrees_with_others": bool(r.structured.get("agrees_with_others", True)),
                 }
             elif r.kind == "quota":
-                ledger.cooldown(ag, r.reset_at or (now() + 1800), r.detail[:200])
+                ledger.cooldown(ag, r.reset or (now() + 1800), r.detail[:200])
         return pitches
 
     tmp_ctx = None

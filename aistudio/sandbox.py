@@ -152,8 +152,8 @@ const baseUrl = String(cfg.url || "").replace(/\/$/, "");
 const routes = Array.isArray(cfg.routes) && cfg.routes.length ? cfg.routes : ["/"];
 const readyTimeout = Number(cfg.ready_timeout || 30);
 const waitMs = Number(cfg.wait_ms || 400);
-const contrastCheck = cfg.contrast_check !== false;
 const strictContrast = Boolean(cfg.strict_contrast);
+const contrastCheck = cfg.contrast_check !== false || strictContrast;
 const rawSchemes = Array.isArray(cfg.color_schemes) && cfg.color_schemes.length
   ? cfg.color_schemes.filter((s) => s === "light" || s === "dark")
   : ["light", "dark"];
@@ -292,8 +292,7 @@ try {
               if (st.display === "none" || st.visibility === "hidden" || Number(st.opacity) < 0.05) continue;
               const r = el.getBoundingClientRect();
               if (r.width <= 1 || r.height <= 1) continue;
-              const hasOwnText = Array.from(el.childNodes).some((n) => n.nodeType === 3 && n.textContent.trim().length > 0)
-                || (["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName) && String(el.value || "").trim().length > 0);
+              const hasOwnText = Array.from(el.childNodes).some((n) => n.nodeType === 3 && n.textContent.trim().length > 0);
               if (!hasOwnText) continue;
               const fgRaw = parseRgba(st.color);
               if (!fgRaw || fgRaw[3] === 0) continue;
@@ -322,7 +321,7 @@ try {
               if (cr < minReq) {
                 contrastViolations.push({
                   tag: el.tagName.toLowerCase(),
-                  text: clean(el.textContent || el.value || "", 48),
+                  text: clean(el.textContent || "", 48),
                   ratio: Math.round(cr * 100) / 100,
                   required: minReq,
                   color: st.color,
@@ -332,10 +331,11 @@ try {
             }
           }
           const rawCsp = Array.isArray(window.__aistudioCspViolations) ? window.__aistudioCspViolations : [];
+          const stripUrlSecret = (u) => clean(String(u || "").replace(/[?#].*$/, ""), 120);
           const cspViolations = rawCsp.slice(0, 15).map((v) => ({
             directive: clean(v.directive, 80),
-            blocked_uri: clean(v.blocked_uri, 120),
-            source_file: clean(v.source_file, 120),
+            blocked_uri: stripUrlSecret(v.blocked_uri),
+            source_file: stripUrlSecret(v.source_file),
             line: Number(v.line || 0),
           }));
           return {

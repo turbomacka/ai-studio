@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import tempfile
+import threading
 from pathlib import Path
 
 from . import gitx, sandbox
@@ -385,6 +387,9 @@ def save_brief(path: Path, vision: str, requirements: str, critical: list[str] |
     return read_brief(root)
 
 
+_CFG_LOCK = threading.Lock()
+
+
 def set_reviewers(path: Path, reviewers: int) -> dict:
     """Product-owner update of review.reviewers (1 or 2) in .ai/project.json with new trusted baseline."""
     if type(reviewers) is not int or reviewers not in (1, 2):
@@ -396,47 +401,49 @@ def set_reviewers(path: Path, reviewers: int) -> dict:
     if is_running(cfg["id"]):
         raise Fail("Stoppa teamet först innan du ändrar granskningsinställningen.")
 
-    integ = str(cfg.get("integration_branch") or "dev")
-    if not (root / ".git").exists():
-        raw_cfg = json.loads((root / ".ai" / "project.json").read_text(encoding="utf-8"))
-        raw_cfg.setdefault("review", {})["reviewers"] = reviewers
-        write_json(root / ".ai" / "project.json", raw_cfg)
-        return {"ok": True, "reviewers": reviewers, "baseline": ""}
+    with _CFG_LOCK:
+        integ = str(cfg.get("integration_branch") or "dev")
+        if not (root / ".git").exists():
+            raw_cfg = json.loads((root / ".ai" / "project.json").read_text(encoding="utf-8"))
+            raw_cfg.setdefault("review", {})["reviewers"] = reviewers
+            write_json(root / ".ai" / "project.json", raw_cfg)
+            return {"ok": True, "reviewers": reviewers, "baseline": ""}
 
-    target_branch = integ if gitx.branch_exists(root, integ) else gitx.git(["rev-parse", "--abbrev-ref", "HEAD"], root).strip()
-    tip = gitx.rev(root, target_branch)
-    sdir = state_dir(cfg["id"])
-    work = sdir / "tmp" / "review-cfg-edit"
-    if work.exists():
-        gitx.remove_worktree(root, work)
-    gitx.add_detached(root, work, tip)
-    try:
-        cfg_file = work / ".ai" / "project.json"
-        raw_cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
-        rev_cfg = raw_cfg.setdefault("review", {})
-        if not isinstance(rev_cfg, dict):
-            rev_cfg = {}
-            raw_cfg["review"] = rev_cfg
-        rev_cfg["reviewers"] = reviewers
-        write_json(cfg_file, raw_cfg)
-        gitx.git(["add", "--", ".ai/project.json"], work)
-        if not gitx.status_paths(work):
-            return {"ok": True, "reviewers": reviewers, "baseline": tip[:10]}
-        gitx.git(["commit", "-q", "-m", f"product owner set review.reviewers={reviewers}"], work)
-        new_sha = gitx.rev(work, "HEAD")
-    finally:
-        gitx.remove_worktree(root, work)
+        target_branch = integ if gitx.branch_exists(root, integ) else gitx.git(["rev-parse", "--abbrev-ref", "HEAD"], root).strip()
+        tip = gitx.rev(root, target_branch)
+        sdir = state_dir(cfg["id"])
+        tmp_parent = sdir / "tmp"
+        tmp_parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="review-cfg-", dir=tmp_parent) as td:
+            work = Path(td) / "wt"
+            gitx.add_detached(root, work, tip)
+            try:
+                cfg_file = work / ".ai" / "project.json"
+                raw_cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
+                rev_cfg = raw_cfg.setdefault("review", {})
+                if not isinstance(rev_cfg, dict):
+                    rev_cfg = {}
+                    raw_cfg["review"] = rev_cfg
+                rev_cfg["reviewers"] = reviewers
+                write_json(cfg_file, raw_cfg)
+                gitx.git(["add", "--", ".ai/project.json"], work)
+                if not gitx.status_paths(work):
+                    return {"ok": True, "reviewers": reviewers, "baseline": tip[:10]}
+                gitx.git(["commit", "-q", "-m", f"product owner set review.reviewers={reviewers}"], work)
+                new_sha = gitx.rev(work, "HEAD")
+            finally:
+                gitx.remove_worktree(root, work)
 
-    reason = gitx.advance_branch(root, target_branch, new_sha, tip)
-    if reason:
-        raise Fail(f"Kunde inte uppdatera {target_branch}: {reason}")
-    st = open_store(cfg["id"])
-    try:
-        st.con.execute("INSERT OR REPLACE INTO meta VALUES('trusted_baseline', ?)", (new_sha,))
-        st.event("trust_baseline", commit=new_sha, reason=f"product owner set review.reviewers={reviewers}")
-    finally:
-        st.close()
-    return {"ok": True, "reviewers": reviewers, "baseline": new_sha[:10]}
+        reason = gitx.advance_branch(root, target_branch, new_sha, tip)
+        if reason:
+            raise Fail(f"Kunde inte uppdatera {target_branch}: {reason}")
+        st = open_store(cfg["id"])
+        try:
+            st.con.execute("INSERT OR REPLACE INTO meta VALUES('trusted_baseline', ?)", (new_sha,))
+            st.event("trust_baseline", commit=new_sha, reason=f"product owner set review.reviewers={reviewers}")
+        finally:
+            st.close()
+        return {"ok": True, "reviewers": reviewers, "baseline": new_sha[:10]}
 
 
 def init(path: Path, name: str = "", verify=None, critical=None, flows=None, commit: bool = True,
@@ -618,10 +625,12 @@ def answer(path: Path, qid: str, text: str | None, accept: bool, apply_release: 
     q = next((x for x in store.questions(None) if x["id"] == qid), None)
     if not q:
         raise Fail(f"no question {qid}")
-    if q.get("status") != "open":
-        raise GoalConflictError(f"{qid} är redan stängd ({q.get('status')}).")
     ans = q["recommendation"] if accept else (text or "")
-    store.question_answer(qid, ans)
+    target_status = "dismissed" if (q["kind"] in ("ideation", "audit", "plan_approval") and not accept) else "answered"
+    final_ans = (ans or ("plan rejected" if q["kind"] == "plan_approval" else "dismissed")) if target_status == "dismissed" else ans
+    if not store.question_answer_open(qid, final_ans, status=target_status):
+        cur_q = next((x for x in store.questions(None) if x["id"] == qid), None)
+        raise GoalConflictError(f"{qid} är redan stängd ({(cur_q or q).get('status')}).")
     if q["kind"] == "budget" and accept and q.get("task"):
         store.budget_raise("goal", q["goal"], calls=20)
         store.budget_raise("task", q["task"], calls=10)
@@ -636,19 +645,17 @@ def answer(path: Path, qid: str, text: str | None, accept: bool, apply_release: 
             gid = store.goal_add(goal_text, {f"from_{q['kind']}": qid})
             store.event(f"{q['kind']}_accepted", gid, question=qid, title=body.get("title"))
             return f"{qid} accepted -> {gid} queued"
-        store.question_answer(qid, ans or "dismissed", status="dismissed")
         store.event(f"{q['kind']}_dismissed", question=qid, reason="rejected by product owner")
         return f"{qid} dismissed"
     elif q["kind"] == "plan_approval" and q.get("goal"):
         g = store.goal(q["goal"])
-        if g:
+        if g and g.get("status") != "parked":
             gdata = dict(g.get("data") or {})
             if accept:
                 gdata["plan_approved"] = True
                 store.goal_update(q["goal"], status="active", data=gdata)
                 store.event("plan_approved", q["goal"], by="product owner", question=qid)
                 return f"{qid} accepted -> {q['goal']} plan approved"
-            store.question_answer(qid, ans or "plan rejected", status="dismissed")
             store.goal_update(q["goal"], status="blocked")
             store.event("plan_rejected", q["goal"], by="product owner", question=qid)
             return f"{qid} dismissed -> {q['goal']} paused"

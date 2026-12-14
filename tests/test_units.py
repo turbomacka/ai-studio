@@ -1454,6 +1454,33 @@ class RolesAndNegotiationTest(TempHome):
             self.assertGreater(c.ledger.quota_until("codex"), 0)
             degraded_events = [e for e in c.store.events("review_degraded") if e.get("task") == tid]
             self.assertEqual(len(degraded_events), 1)
+
+            # Case 3: Arbitrate must exclude ALL parallel reviewers (so reviewer 2 cannot arbitrate own blocker!)
+            seen_excludes = []
+            orig_run_role = c.run_role
+            def spy_run_role(role, prompt_fn, cwd, write, goal, task, key_base, exclude=(), **kw):
+                seen_excludes.append(set(exclude))
+                return None, "no fourth vendor", None
+            c.run_role = spy_run_role
+            standing = c.arbitrate(
+                t, g, wt,
+                [{"file": "app/core.py", "problem": "[claude] Bug", "reviewer": "claude"}],
+                {1: "Dispute"},
+                "codex", "diff",
+                reviewers=["codex", "claude"],
+            )
+            c.run_role = orig_run_role
+            self.assertEqual(len(standing), 1)
+            self.assertEqual(seen_excludes[0], {"gemini", "codex", "claude"})
+
+            # Case 4: Planning claim prevents concurrent park (GoalConflictError) & question_answer_open CAS prevents double-answer
+            g2 = c.store.goal_add("Planeringsmål")
+            self.assertTrue(c.store.goal_claim_for_planning(g2))
+            with self.assertRaises(project.GoalConflictError):
+                project.park_goal(proj, g2)
+            q1 = c.store.question_add("domain", {"description": "Test"}, "Ja", False, True, None, goal=g2)
+            self.assertTrue(c.store.question_answer_open(q1, "Första svaret"))
+            self.assertFalse(c.store.question_answer_open(q1, "Kapplöpningssvar"))
         finally:
             gitx.remove_worktree(proj, wt)
 

@@ -376,6 +376,36 @@ class Store(_Db):
         self.event("goal_unparked", gid, restored_status=next_status)
         return True, next_status
 
+    def goal_claim_for_planning(self, gid: str) -> bool:
+        """Atomically transition a queued goal to 'planning' so concurrent park returns 409."""
+        with self._lock:
+            self.con.execute("BEGIN IMMEDIATE")
+            try:
+                cur = self.con.execute(
+                    "UPDATE goals SET status='planning', updated=? WHERE id=? AND status='queued'",
+                    (time.time(), gid),
+                )
+                self.con.execute("COMMIT")
+                return cur.rowcount == 1
+            except Exception:
+                self.con.execute("ROLLBACK")
+                raise
+
+    def goal_activate_if_not_parked(self, gid: str, trusted_ref: str) -> bool:
+        """Atomically set goal active + trusted_ref only if it was not parked concurrently."""
+        with self._lock:
+            self.con.execute("BEGIN IMMEDIATE")
+            try:
+                cur = self.con.execute(
+                    "UPDATE goals SET status='active', trusted_ref=?, updated=? WHERE id=? AND status != 'parked'",
+                    (trusted_ref, time.time(), gid),
+                )
+                self.con.execute("COMMIT")
+                return cur.rowcount == 1
+            except Exception:
+                self.con.execute("ROLLBACK")
+                raise
+
     def task_add(self, goal: str, title: str, tier: str, contract_sha: str, data: dict) -> str:
         with self._lock:
             tid, n = self.next_id("tasks", "T")
@@ -445,3 +475,21 @@ class Store(_Db):
         with self._lock:
             self.con.execute("UPDATE questions SET status=?, answer=? WHERE id=?", (status, answer, qid))
         self.event("answer", question=qid, status=status)
+
+    def question_answer_open(self, qid: str, answer: str, status: str = "answered") -> bool:
+        """Atomically answer a question ONLY if it is still 'open' (prevents race with goal_park)."""
+        with self._lock:
+            self.con.execute("BEGIN IMMEDIATE")
+            try:
+                cur = self.con.execute(
+                    "UPDATE questions SET status=?, answer=? WHERE id=? AND status='open'",
+                    (status, answer, qid),
+                )
+                self.con.execute("COMMIT")
+                changed = cur.rowcount == 1
+            except Exception:
+                self.con.execute("ROLLBACK")
+                raise
+        if changed:
+            self.event("answer", question=qid, status=status)
+        return changed
