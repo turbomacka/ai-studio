@@ -385,6 +385,60 @@ def save_brief(path: Path, vision: str, requirements: str, critical: list[str] |
     return read_brief(root)
 
 
+def set_reviewers(path: Path, reviewers: int) -> dict:
+    """Product-owner update of review.reviewers (1 or 2) in .ai/project.json with new trusted baseline."""
+    if type(reviewers) is not int or reviewers not in (1, 2):
+        raise Fail("reviewers måste vara 1 eller 2.")
+    root = Path(path).expanduser().resolve()
+    cfg = load_project(root)
+    if not cfg or not cfg.get("id"):
+        raise Fail("Projektet saknar .ai/project.json.")
+    if is_running(cfg["id"]):
+        raise Fail("Stoppa teamet först innan du ändrar granskningsinställningen.")
+
+    integ = str(cfg.get("integration_branch") or "dev")
+    if not (root / ".git").exists():
+        raw_cfg = json.loads((root / ".ai" / "project.json").read_text(encoding="utf-8"))
+        raw_cfg.setdefault("review", {})["reviewers"] = reviewers
+        write_json(root / ".ai" / "project.json", raw_cfg)
+        return {"ok": True, "reviewers": reviewers, "baseline": ""}
+
+    target_branch = integ if gitx.branch_exists(root, integ) else gitx.git(["rev-parse", "--abbrev-ref", "HEAD"], root).strip()
+    tip = gitx.rev(root, target_branch)
+    sdir = state_dir(cfg["id"])
+    work = sdir / "tmp" / "review-cfg-edit"
+    if work.exists():
+        gitx.remove_worktree(root, work)
+    gitx.add_detached(root, work, tip)
+    try:
+        cfg_file = work / ".ai" / "project.json"
+        raw_cfg = json.loads(cfg_file.read_text(encoding="utf-8"))
+        rev_cfg = raw_cfg.setdefault("review", {})
+        if not isinstance(rev_cfg, dict):
+            rev_cfg = {}
+            raw_cfg["review"] = rev_cfg
+        rev_cfg["reviewers"] = reviewers
+        write_json(cfg_file, raw_cfg)
+        gitx.git(["add", "--", ".ai/project.json"], work)
+        if not gitx.status_paths(work):
+            return {"ok": True, "reviewers": reviewers, "baseline": tip[:10]}
+        gitx.git(["commit", "-q", "-m", f"product owner set review.reviewers={reviewers}"], work)
+        new_sha = gitx.rev(work, "HEAD")
+    finally:
+        gitx.remove_worktree(root, work)
+
+    reason = gitx.advance_branch(root, target_branch, new_sha, tip)
+    if reason:
+        raise Fail(f"Kunde inte uppdatera {target_branch}: {reason}")
+    st = open_store(cfg["id"])
+    try:
+        st.con.execute("INSERT OR REPLACE INTO meta VALUES('trusted_baseline', ?)", (new_sha,))
+        st.event("trust_baseline", commit=new_sha, reason=f"product owner set review.reviewers={reviewers}")
+    finally:
+        st.close()
+    return {"ok": True, "reviewers": reviewers, "baseline": new_sha[:10]}
+
+
 def init(path: Path, name: str = "", verify=None, critical=None, flows=None, commit: bool = True,
          prepare=None, prepare_network: bool = False) -> dict:
     """Add the project layer. Never overwrites a file; appends a marked block to an existing AGENTS.md."""

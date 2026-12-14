@@ -1366,6 +1366,97 @@ class RolesAndNegotiationTest(TempHome):
                 self.assertGreater(rep["summary"]["contrast_violations"], 0)
                 self.assertGreater(rep["summary"]["csp_violations"], 0)
 
+    def test_parallel_two_model_review_isolated_snapshots_changes_wins_and_fallback(self):
+        import threading
+        from aistudio import adapters, project
+        from aistudio.common import write_json
+        from aistudio.conductor import Conductor
+        from unittest.mock import patch
+
+        proj = self.tmp / "parrev"
+        project.spark(proj, "Testa parallell granskning", stack="python", build_ui_image=False)
+        project.set_reviewers(proj, 2)
+        # Seed user config with claude, codex, gemini cleared
+        write_json(Path(os.environ["AISTUDIO_HOME"]) / "config.json", {
+            "mandate": {"claude": True, "codex": True, "gemini": True},
+            "security_exceptions": {"claude": "test", "codex": "test", "gemini": "test"},
+            "roles": {"review": ["codex", "claude", "gemini"]},
+        })
+
+        c = Conductor(proj)
+        c.ledger.set_capability("claude", "1.0", "ok", True, {})
+        c.ledger.set_capability("codex", "1.0", "ok", True, {})
+        c.ledger.set_capability("gemini", "1.0", "ok", True, {})
+
+        base_sha = gitx.rev(proj, "dev")
+        g = c.store.goal("G-001")
+        c.store.goal_update("G-001", status="active", trusted_ref=base_sha)
+        g = c.store.goal("G-001")
+        tid = c.store.task_add("G-001", "Ändra core.py", "professional", "sha", {"files": ["app/core.py"]})
+        c.store.task_update(tid, status="doing", stage="review", base=base_sha, builders=["gemini"], rounds=0)
+        t = c.store.task(tid)
+
+        # Create a worktree with a real diff on app/core.py
+        wt = c.sdir / "tmp" / "wt-par"
+        gitx.add_detached(proj, wt, base_sha)
+        try:
+            (wt / "app" / "core.py").write_text('def status() -> dict:\n    return {"ready": True, "v": 2}\n', encoding="utf-8")
+            gitx.git(["add", "app/core.py"], wt)
+            gitx.git(["commit", "-q", "-m", "change core"], wt)
+
+            # Case 1: Both codex (CHANGES) and claude (APPROVE) run in parallel on distinct read-only snapshots!
+            seen_cwds = {}
+            lock = threading.Lock()
+            barrier = threading.Barrier(2, timeout=5)
+
+            def make_fake(name, mode):
+                class _Ad:
+                    def installed(self):
+                        return True
+
+                    def invoke(self, role, write, prompt, cwd, timeout, schema):
+                        with lock:
+                            seen_cwds[name] = (cwd, (cwd / ".git").exists(), write)
+                        try:
+                            barrier.wait()
+                        except threading.BrokenBarrierError:
+                            pass
+                        if mode == "approve":
+                            return adapters.AgentResult(name, role, True, structured={"verdict": "APPROVE", "blockers": []})
+                        if mode == "changes":
+                            return adapters.AgentResult(
+                                name, role, True,
+                                structured={"verdict": "CHANGES", "blockers": [{"file": "app/core.py", "problem": "Missing edge test"}]},
+                            )
+                        return adapters.AgentResult(name, role, False, kind="quota", reset=9999999999.0, detail="limit reached")
+                return _Ad()
+
+            c.agents["codex"] = make_fake("codex", "changes")
+            c.agents["claude"] = make_fake("claude", "approve")
+            verdict, info = c.review_step(t, g, wt, {"files": ["app/core.py"]})
+            self.assertEqual(verdict, "CHANGES")
+            self.assertEqual(info["reviewers"], ["codex", "claude"])
+            self.assertEqual(len(info["blockers"]), 1)
+            self.assertTrue(info["blockers"][0]["problem"].startswith("[codex] "))
+            self.assertNotEqual(seen_cwds["codex"][0], seen_cwds["claude"][0])
+            self.assertFalse(seen_cwds["codex"][1])
+            self.assertFalse(seen_cwds["claude"][1])
+            self.assertFalse(seen_cwds["codex"][2])
+
+            # Case 2: Round 1 -> codex hits quota, claude approves -> graceful degraded fallback!
+            c.store.task_update(tid, rounds=1)
+            t = c.store.task(tid)
+            c.agents["codex"] = make_fake("codex", "quota")
+            c.agents["claude"] = make_fake("claude", "approve")
+            verdict2, info2 = c.review_step(t, g, wt, {"files": ["app/core.py"]})
+            self.assertEqual(verdict2, "APPROVE")
+            self.assertEqual(info2["reviewers"], ["claude"])
+            self.assertGreater(c.ledger.quota_until("codex"), 0)
+            degraded_events = [e for e in c.store.events("review_degraded") if e.get("task") == tid]
+            self.assertEqual(len(degraded_events), 1)
+        finally:
+            gitx.remove_worktree(proj, wt)
+
 
 if __name__ == "__main__":
     unittest.main()

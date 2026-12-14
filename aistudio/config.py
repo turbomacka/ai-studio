@@ -73,7 +73,7 @@ DEFAULT_PROJECT = {
     "protected_extra": [],
     "sandbox_tool_dirs": [],
     "check_image": None,
-    "review": {"max_diff_lines": 800, "exclude": ["*.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock"]},
+    "review": {"reviewers": 1, "max_diff_lines": 800, "exclude": ["*.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock"]},
     "economy_max_lines": 40,
     "auto_release": True,
     "ideation_enabled": True,

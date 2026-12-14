@@ -10,6 +10,7 @@ import os
 import re
 import shlex
 import shutil
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -1077,6 +1078,9 @@ class Conductor:
         exclude = set(builders)
         if (t.get("tier_final") or t.get("tier")) == "critical":
             exclude.add("local")  # experimental local models may never satisfy Critical review gates alone
+        reviewers_wanted = int((cfg.get("review") or {}).get("reviewers", 1) or 1)
+        if reviewers_wanted >= 2:
+            return self._review_parallel_two(t, g, wt, contract, diff_text, stat, review_skills, exclude)
         res, why, agent = self.run_role("review", lambda a: prompts.review(t, contract, diff_text, stat,
                                                                            skills_text=review_skills),
                                         wt, False, g["id"], t["id"], f"review:{t['id']}:{t.get('rounds') or 0}",
@@ -1089,6 +1093,180 @@ class Conductor:
         self.store.event("review", g["id"], t["id"], reviewer=agent, verdict=rv["verdict"], effective=verdict,
                          blockers=len(blockers))
         return verdict, {"blockers": blockers, "reviewer": agent, "diff": diff_text}
+
+    @staticmethod
+    def _tag_blocker(agent: str, blocker):
+        prefix = f"[{agent}] "
+        if isinstance(blocker, dict):
+            out_b = dict(blocker)
+            for key in ("problem", "detail", "summary", "text"):
+                if isinstance(out_b.get(key), str) and out_b[key].strip():
+                    if not out_b[key].startswith(prefix):
+                        out_b[key] = prefix + out_b[key]
+                    break
+            out_b.setdefault("reviewer", agent)
+            return out_b
+        s = str(blocker)
+        return s if s.startswith(prefix) else prefix + s
+
+    def _review_parallel_two(self, t: dict, g: dict, wt: Path, contract: dict, diff_text: str,
+                             stat: str, review_skills: str, exclude: set) -> tuple:
+        """Thread-safe parallel 2-model code review: isolated read-only snapshots per worker,
+        ONLY ad.invoke() in worker threads, and sequential main-thread SQLite/ledger writes."""
+        a1, _u1, why1 = self.pick("review", exclude=exclude)
+        if not a1:
+            return "wait", f"no independent reviewer: {why1}"
+        a2, _u2, why2 = self.pick("review", exclude=exclude | {a1})
+        if not a2:
+            self.store.event("review_degraded", g["id"], t["id"], reason=why2 or "only one reviewer available",
+                             active_reviewers=[a1])
+            res, why, agent = self.run_role(
+                "review", lambda a: prompts.review(t, contract, diff_text, stat, skills_text=review_skills),
+                wt, False, g["id"], t["id"], f"review:{t['id']}:{t.get('rounds') or 0}",
+                exclude=exclude, schema=prompts.REVIEW_SCHEMA,
+            )
+            if not res:
+                return "wait", f"no independent reviewer: {why}"
+            rv = res["structured"]
+            blockers = [self._tag_blocker(agent, b) for b in (rv.get("blockers") or [])]
+            verdict = "CHANGES" if blockers else rv["verdict"]
+            self.store.event("review", g["id"], t["id"], reviewer=agent, reviewers=[agent],
+                             verdict=rv["verdict"], effective=verdict, blockers=len(blockers),
+                             parallel=False, degraded=True)
+            return verdict, {"blockers": blockers, "reviewer": agent, "reviewers": [agent], "diff": diff_text}
+
+        # Main thread: pre-flight, budget, op_begin, adapter setup & separate read-only snapshots
+        self.check_stop()
+        self.engine_check()
+        self.ensure_budgets(g["id"], t["id"])
+        bchain = self.chain(t["id"], g["id"])
+        exhausted = self.store.exhausted(bchain)
+        if exhausted:
+            return "budget", f"budget: {exhausted}"
+
+        head = gitx.rev(wt, "HEAD")
+        timeout = float(self.ucfg["timeouts"]["agent"])
+        prompt_text = prompts.review(t, contract, diff_text, stat, skills_text=review_skills)
+        round_no = t.get("rounds") or 0
+        ordered_agents = [a1, a2]
+        cached_results: dict[str, dict] = {}
+        jobs: list[tuple[str, str, object, Path, str | None, str | None]] = []
+
+        with tempfile.TemporaryDirectory(prefix=f"aistudio-parrev-{t['id']}-") as tmp:
+            for ag in ordered_agents:
+                op_key = f"review:{t['id']}:{round_no}:{ag}"
+                if self.store.op_state(op_key) == "done":
+                    cached = self.store.op_result(op_key)
+                    if isinstance(cached, dict):
+                        cached_results[ag] = cached
+                        continue
+                if self.store.exhausted(bchain):
+                    break
+                self.store.op_begin(op_key, "review", g["id"], t["id"], ag)
+                self.store.charge(bchain, calls=1)
+                model_ov, effort_ov = roles.role_model_for("review", ag, self.ucfg, self.store)
+                ad = (adapters.make(ag, self.ucfg["agents"], model=model_ov, effort=effort_ov)
+                      if (model_ov or effort_ov) else self.agents[ag])
+                snap_dir = Path(tmp) / f"snap-{ag}"
+                gitx.archive_to(wt, head, snap_dir)
+                self.say(f"{t['id']} parallel review by {ag}")
+                jobs.append((ag, op_key, ad, snap_dir, model_ov, effort_ov))
+
+            # Worker threads execute ONLY ad.invoke(...) — zero SQLite/ledger writes!
+            raw_outcomes: dict[str, adapters.AgentResult] = {}
+
+            def _worker(ag_name, adapter_obj, snap_path):
+                try:
+                    raw_outcomes[ag_name] = adapter_obj.invoke(
+                        "review", False, prompt_text, snap_path, timeout, prompts.REVIEW_SCHEMA
+                    )
+                except Exception as exc:  # defensive capture so main thread records clean failure
+                    raw_outcomes[ag_name] = adapters.AgentResult(
+                        ag_name, "review", False, kind="error", detail=f"worker exception: {exc}"
+                    )
+
+            threads = []
+            for ag, _op_key, ad, snap_dir, _m, _e in jobs:
+                th = threading.Thread(target=_worker, args=(ag, ad, snap_dir), daemon=True, name=f"rev-{ag}")
+                th.start()
+                threads.append((ag, th))
+            for ag, th in threads:
+                th.join(timeout=timeout + 30.0)
+                if th.is_alive():
+                    raw_outcomes.setdefault(
+                        ag, adapters.AgentResult(ag, "review", False, kind="timeout", detail="parallel review thread timed out")
+                    )
+
+        # Main thread ONLY: sequential SQLite/ledger writes in deterministic [a1, a2] order
+        final_results: dict[str, dict] = {}
+        for ag, op_key, _ad, _snap_dir, model_ov, effort_ov in jobs:
+            res = raw_outcomes.get(ag) or adapters.AgentResult(ag, "review", False, kind="error", detail="no result")
+            if model_ov:
+                res.usage.setdefault("requested_model", model_ov)
+            if effort_ov:
+                res.usage.setdefault("requested_effort", effort_ov)
+            tokens = int(res.usage.get("input_tokens") or 0) + int(res.usage.get("output_tokens") or 0)
+            self.store.charge(bchain, seconds=res.secs, tokens=tokens)
+            self.ledger.record_usage(self.id, ag, "review", res.secs, res.usage, res.ok)
+            log = self.sdir / "runs" / f"{time.strftime('%Y%m%d-%H%M%S')}-{t['id']}-review-{ag}.log"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text(redact(f"ok={res.ok} kind={res.kind} secs={res.secs:.1f}\n{res.detail}\n\n{res.text}"),
+                           encoding="utf-8")
+            self.store.event("agent_call", g["id"], t["id"], role="review", agent=ag, ok=res.ok, kind=res.kind,
+                             secs=round(res.secs, 1), usage=res.usage, model=res.model, session=res.session, log=str(log))
+            result_dict = {
+                "ok": res.ok, "text": res.text, "structured": res.structured, "kind": res.kind,
+                "detail": res.detail, "violations": [], "agent": ag,
+            }
+            if not res.ok:
+                if res.kind == "quota":
+                    until = res.reset or now() + 3600
+                    self.ledger.cooldown(ag, until, "usage limit during review")
+                    self.store.event("quota_pause", g["id"], t["id"], agent=ag, until=until)
+                elif res.kind in ("auth", "network", "timeout", "error"):
+                    pause = {"auth": 6 * 3600, "network": 600, "timeout": 300, "error": 300}[res.kind]
+                    self.ledger.cooldown(ag, now() + pause, f"{res.kind} during review")
+            self.store.op_end(op_key, "done" if res.ok else "failed", result_dict)
+            final_results[ag] = result_dict
+
+        for ag in ordered_agents:
+            if ag in cached_results:
+                final_results[ag] = cached_results[ag]
+
+        # Simple V1 merge in deterministic agent order
+        succeeded: list[tuple[str, dict]] = []
+        failed_reasons: list[str] = []
+        for ag in ordered_agents:
+            rdict = final_results.get(ag)
+            if rdict and rdict.get("ok") and isinstance(rdict.get("structured"), dict):
+                succeeded.append((ag, rdict["structured"]))
+            elif rdict:
+                failed_reasons.append(f"{ag} {rdict.get('kind') or 'error'}: {str(rdict.get('detail') or '')[:120]}")
+            else:
+                failed_reasons.append(f"{ag}: skipped (budget)")
+
+        if not succeeded:
+            return "wait", f"no independent reviewer succeeded: {'; '.join(failed_reasons)}"
+
+        degraded = len(succeeded) < 2
+        if degraded:
+            self.store.event("review_degraded", g["id"], t["id"],
+                             reason="; ".join(failed_reasons) or "second reviewer unavailable",
+                             active_reviewers=[ag for ag, _ in succeeded])
+
+        merged_blockers = []
+        any_changes = False
+        for ag, rv in succeeded:
+            if rv.get("verdict") == "CHANGES":
+                any_changes = True
+            for b in (rv.get("blockers") or []):
+                merged_blockers.append(self._tag_blocker(ag, b))
+        verdict = "CHANGES" if (any_changes or merged_blockers) else "APPROVE"
+        ok_agents = [ag for ag, _ in succeeded]
+        self.store.event("review", g["id"], t["id"], reviewer=",".join(ok_agents), reviewers=ok_agents,
+                         verdict=verdict, effective=verdict, blockers=len(merged_blockers),
+                         parallel=not degraded, degraded=degraded)
+        return verdict, {"blockers": merged_blockers, "reviewer": ok_agents[0], "reviewers": ok_agents, "diff": diff_text}
 
     def arbitrate(self, t: dict, g: dict, wt: Path, blockers: list, disputes: dict, reviewer: str,
                   diff_text: str) -> list:

@@ -81,7 +81,7 @@ PUBLIC_FIELDS = {
     "/api/goal/unpark": {"ok": bool, "goal_id": str, "status": str},
     "/api/spark": {"ok": bool, "id": str, "name": str, "path": str},
     "/api/roles": {
-        "ok": bool, "status": str, "reason": str, "mode": str,
+        "ok": bool, "status": str, "reason": str, "mode": str, "reviewers": int,
         "roles": dict.fromkeys(roles.ALL_ROLES, [str]),
         "sources": dict.fromkeys(roles.ALL_ROLES, str),
         "negotiation": {
@@ -92,6 +92,7 @@ PUBLIC_FIELDS = {
             "summaries": [{"agent": str, "round": int, "text": str}],
         },
     },
+    "/api/review/config": {"ok": bool, "reviewers": int, "baseline": str},
     "/api/overview": {
         "ok": bool, "empty": bool, "message": str, "id": str, "name": str, "running": bool,
         "counts": dict.fromkeys(
@@ -579,6 +580,7 @@ _EVENT_LABELS = {
     "goal_queued": "Nytt mål i kö",
     "goal_parked": "Mål parkerat",
     "goal_unparked": "Mål återaktiverat",
+    "review_degraded": "Granskning kördes med 1 modell (fallback)",
     "question": "Ny fråga i inkorgen",
     "replanned": "Uppgift delad via omplanering",
     "verified_cached": "Verifiering återanvänd från cache",
@@ -1307,10 +1309,34 @@ def _roles_payload(root):
                 if isinstance(summary, str) and summary:
                     summaries.append({"agent": agent, "round": round_num, "text": summary})
         negotiation = {**record, "summaries": summaries}
+    cfg = load_project(root) or {}
+    rev_n = int((cfg.get("review") or {}).get("reviewers", 1) or 1)
+    if (root / ".git").exists():
+        integ = str(cfg.get("integration_branch") or "dev")
+        ref = gitx.try_rev(root, integ) or gitx.try_rev(root, "HEAD")
+        raw_cfg = gitx.show(root, ref, ".ai/project.json") if ref else None
+        if raw_cfg:
+            try:
+                parsed = json.loads(raw_cfg.decode("utf-8", errors="replace"))
+                rev_n = int((parsed.get("review") or {}).get("reviewers", rev_n) or 1)
+            except (ValueError, TypeError):
+                pass
     return {
-        "ok": True, "mode": lineup["mode"], "roles": lineup["roles"],
-        "sources": lineup["sources"], "negotiation": negotiation,
+        "ok": True, "mode": lineup["mode"], "reviewers": 2 if rev_n >= 2 else 1,
+        "roles": lineup["roles"], "sources": lineup["sources"], "negotiation": negotiation,
     }
+
+
+def _review_config_post(server, body):
+    reviewers = body.get("reviewers")
+    if type(reviewers) is not int or reviewers not in (1, 2):
+        raise _HttpError(400, _INVALID_REQUEST)
+    root, _ = _resolve_project(server, body.get("project"))
+    res = project.set_reviewers(root, reviewers)
+    return 200, "/api/review/config", res
+
+
+_review_config_post.fail_message = "Granskningsinställningen kunde inte sparas."
 
 
 def _roles_mode(server, body):
@@ -2010,6 +2036,7 @@ POST_ROUTES = {
     "/api/roles/set": _roles_set,
     "/api/roles/negotiate": _roles_negotiate,
     "/api/roles/models": _roles_models_post,
+    "/api/review/config": _review_config_post,
     "/api/local": _local_post,
     "/api/chat": _chat,
     "/api/goal": _goal,
@@ -3527,6 +3554,7 @@ dialog.drawer {
 <fieldset id="team-controls" aria-labelledby="team-heading" hidden disabled>
 <label for="role-mode">Rolläge</label>
 <select id="role-mode"><option value="static">Statiskt</option><option value="negotiate">Förhandling</option></select>
+<label class="check" style="margin:0.65rem 0;"><input type="checkbox" id="parallel-review-toggle"> Parallell 2-modellsgranskning (två oberoende modeller granskar samtidigt)</label>
 <table id="role-lineup" aria-label="Rollfördelning">
 <thead><tr><th scope="col">Roll</th><th scope="col">Agentordning och förstahandsval</th><th scope="col">Källa</th></tr></thead>
 <tbody id="role-rows"></tbody>
@@ -4925,6 +4953,8 @@ const roleName = role => roleLabels[role] || role;
 function renderTeam(data) {
     roleMode.value = data.mode;
     roleMode.dataset.saved = roleMode.value;
+    const parToggle = byId("parallel-review-toggle");
+    if (parToggle) parToggle.checked = Number(data.reviewers || 1) >= 2;
     const rows = byId("role-rows");
     rows.replaceChildren();
     for (const [role, order] of Object.entries(data.roles)) {
@@ -5031,6 +5061,29 @@ async function updateTeam(action, fields, progress, success, fallback) {
 
 roleMode.addEventListener("change", () => updateTeam("mode", {mode: roleMode.value},
     "Sparar rolläget…", "Rolläget har sparats.", "Rolläget kunde inte sparas. Försök igen."));
+const parReviewToggle = byId("parallel-review-toggle");
+if (parReviewToggle) {
+    parReviewToggle.addEventListener("change", async () => {
+        const projectId = picker.value;
+        if (!projectId) return;
+        const wanted = parReviewToggle.checked ? 2 : 1;
+        parReviewToggle.disabled = true;
+        teamStatus.textContent = "Sparar granskningsinställning…";
+        try {
+            const res = await postJSON("/api/review/config", {project: projectId, reviewers: wanted},
+                "Granskningsinställningen kunde inte sparas.");
+            teamStatus.textContent = wanted === 2
+                ? "Parallell 2-modellsgranskning aktiverad (ny baslinje " + (res.baseline || "") + ")."
+                : "Standard 1-modellsgranskning aktiverad.";
+            showToast(teamStatus.textContent);
+        } catch (err) {
+            parReviewToggle.checked = wanted !== 2;
+            teamStatus.textContent = err.message;
+        } finally {
+            parReviewToggle.disabled = false;
+        }
+    });
+}
 byId("role-rows").addEventListener("change", () => { saveRoles.disabled = !changedRoles().length; });
 saveRoles.addEventListener("click", () => {
     const pairs = changedRoles().map(select => {

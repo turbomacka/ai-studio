@@ -139,7 +139,7 @@ class WebUIPackagingIndependentTests(unittest.TestCase):
     def test_zipapp_isolated_mode_ignores_shadowing_and_serves_ui_and_apis(self):
         engine = self.tmp / "engine"
         install.build_engine(self.kit, engine)
-        self._assert_manifest_files_match(engine, "1.3.0")
+        self._assert_manifest_files_match(engine, "1.3.1")
 
         outside_cwd = self.tmp / "outside-cwd"
         outside_cwd.mkdir()
@@ -166,7 +166,7 @@ class WebUIPackagingIndependentTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(ver.returncode, 0, ver.stderr)
-        self.assertEqual(ver.stdout.strip(), "aistudio 1.3.0")
+        self.assertEqual(ver.stdout.strip(), "aistudio 1.3.1")
 
         with self._running_zipapp_ui(
             [sys.executable, "-I", pyz, "ui", "--port", "0", "--no-browser"],
@@ -257,7 +257,7 @@ class WebUIPackagingIndependentTests(unittest.TestCase):
         outside_cwd = self.tmp / "outside-act"
         outside_cwd.mkdir()
 
-        self.assertEqual((self.kit / "VERSION").read_text(encoding="utf-8").strip(), "1.3.0")
+        self.assertEqual((self.kit / "VERSION").read_text(encoding="utf-8").strip(), "1.3.1")
         self.assertEqual(install.install_from(kit010, selftest=False), "0.1.0")
         self.assertEqual(install.current_version(), "0.1.0")
         ok_010, detail_010 = sandbox.engine_manifest_ok()
@@ -274,17 +274,17 @@ class WebUIPackagingIndependentTests(unittest.TestCase):
         )
         self.assertEqual(
             install.install_from(self.kit, selftest=False, approve_policy=approve_policy),
-            "1.3.0",
+            "1.3.1",
         )
-        self.assertEqual(install.current_version(), "1.3.0")
+        self.assertEqual(install.current_version(), "1.3.1")
 
         engines = self.studio_home / "engines"
-        self.assertEqual((engines / "current").resolve(), (engines / "1.3.0").resolve())
+        self.assertEqual((engines / "current").resolve(), (engines / "1.3.1").resolve())
         self._assert_manifest_files_match(engines / "0.1.0", "0.1.0")
-        self._assert_manifest_files_match(engines / "1.3.0", "1.3.0")
+        self._assert_manifest_files_match(engines / "1.3.1", "1.3.1")
         ok_020, detail_020 = sandbox.engine_manifest_ok()
         self.assertTrue(ok_020, detail_020)
-        self.assertIn("1.3.0", detail_020)
+        self.assertIn("1.3.1", detail_020)
 
         wrapper = self.studio_bin / "aistudio"
         self.assertTrue(wrapper.is_file())
@@ -306,9 +306,9 @@ class WebUIPackagingIndependentTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(run_020.returncode, 0, run_020.stderr)
-        self.assertEqual(run_020.stdout.strip(), "aistudio 1.3.0")
+        self.assertEqual(run_020.stdout.strip(), "aistudio 1.3.1")
 
-        manifest_020_before = (engines / "1.3.0" / "MANIFEST.json").read_bytes()
+        manifest_020_before = (engines / "1.3.1" / "MANIFEST.json").read_bytes()
         self.assertEqual(install.rollback(), "0.1.0")
         self.assertEqual(install.current_version(), "0.1.0")
         self.assertEqual((engines / "current").resolve(), (engines / "0.1.0").resolve())
@@ -328,11 +328,11 @@ class WebUIPackagingIndependentTests(unittest.TestCase):
         self.assertEqual(run_010.returncode, 0, run_010.stderr)
         self.assertEqual(run_010.stdout.strip(), "aistudio 0.1.0")
 
-        # 1.3.0 remains intact and can be activated again without rebuilding.
-        self.assertEqual((engines / "1.3.0" / "MANIFEST.json").read_bytes(), manifest_020_before)
-        self._assert_manifest_files_match(engines / "1.3.0", "1.3.0")
-        self.assertEqual(install.rollback("1.3.0"), "1.3.0")
-        self.assertEqual(install.current_version(), "1.3.0")
+        # 1.3.1 remains intact and can be activated again without rebuilding.
+        self.assertEqual((engines / "1.3.1" / "MANIFEST.json").read_bytes(), manifest_020_before)
+        self._assert_manifest_files_match(engines / "1.3.1", "1.3.1")
+        self.assertEqual(install.rollback("1.3.1"), "1.3.1")
+        self.assertEqual(install.current_version(), "1.3.1")
         run_020_again = subprocess.run(
             [str(wrapper), "--version"],
             cwd=outside_cwd,
@@ -343,16 +343,16 @@ class WebUIPackagingIndependentTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(run_020_again.returncode, 0, run_020_again.stderr)
-        self.assertEqual(run_020_again.stdout.strip(), "aistudio 1.3.0")
+        self.assertEqual(run_020_again.stdout.strip(), "aistudio 1.3.1")
 
         with self.assertRaises(Fail):
             install.rollback("9.9.9")
-        self.assertEqual(install.current_version(), "1.3.0")
+        self.assertEqual(install.current_version(), "1.3.1")
 
         history = json.loads((engines / "history.json").read_text(encoding="utf-8"))
         self.assertEqual(
             [(entry["from"], entry["to"]) for entry in history],
-            [(None, "0.1.0"), ("0.1.0", "1.3.0"), ("1.3.0", "0.1.0"), ("0.1.0", "1.3.0")],
+            [(None, "0.1.0"), ("0.1.0", "1.3.1"), ("1.3.1", "0.1.0"), ("0.1.0", "1.3.1")],
         )
         self.assertEqual(list(self.decoy_home.iterdir()), [])
 
@@ -369,17 +369,17 @@ class WebUIPackagingIndependentTests(unittest.TestCase):
             install.install_from(self.kit, selftest=False, approve_policy=False)
         self.assertIn("policy", str(failure.exception).lower())
         self.assertEqual(install.current_version(), "0.1.0")
-        self.assertFalse((engines / "1.3.0").exists())
-        self.assertFalse((engines / ".staging-1.3.0").exists())
+        self.assertFalse((engines / "1.3.1").exists())
+        self.assertFalse((engines / ".staging-1.3.1").exists())
 
-        self.assertEqual(install.install_from(self.kit, selftest=False, approve_policy=True), "1.3.0")
-        self.assertEqual(install.current_version(), "1.3.0")
+        self.assertEqual(install.install_from(self.kit, selftest=False, approve_policy=True), "1.3.1")
+        self.assertEqual(install.current_version(), "1.3.1")
         self._assert_manifest_files_match(engines / "0.1.0", "0.1.0")
-        self._assert_manifest_files_match(engines / "1.3.0", "1.3.0")
+        self._assert_manifest_files_match(engines / "1.3.1", "1.3.1")
 
         self.assertEqual(install.rollback(), "0.1.0")
         self.assertEqual(install.current_version(), "0.1.0")
-        self._assert_manifest_files_match(engines / "1.3.0", "1.3.0")
+        self._assert_manifest_files_match(engines / "1.3.1", "1.3.1")
         self.assertEqual(list(self.decoy_home.iterdir()), [])
 
 

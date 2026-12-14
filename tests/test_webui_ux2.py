@@ -239,6 +239,34 @@ class WebUIUX2Tests(unittest.TestCase):
                             headers=self._auth_headers())
         self.assertEqual(code, 409)
 
+    def test_review_config_endpoint_updates_reviewers_and_trusted_baseline(self):
+        # Missing CSRF -> 403
+        code, _ = self._req("POST", "/api/review/config", body={"project": self.proj_cfg["id"], "reviewers": 2})
+        self.assertEqual(code, 403)
+        # Invalid reviewers value -> 400
+        code, _ = self._req("POST", "/api/review/config",
+                            body={"project": self.proj_cfg["id"], "reviewers": 3},
+                            headers=self._auth_headers())
+        self.assertEqual(code, 400)
+        # Enable 2 reviewers -> 200 and updates /api/roles + trusted_baseline
+        code, res = self._req("POST", "/api/review/config",
+                              body={"project": self.proj_cfg["id"], "reviewers": 2},
+                              headers=self._auth_headers())
+        self.assertEqual(code, 200)
+        self.assertEqual(res["reviewers"], 2)
+        self.assertTrue(len(res["baseline"]) >= 7)
+
+        code, rdata = self._req("GET", f"/api/roles?project={self.proj_cfg['id']}")
+        self.assertEqual(code, 200)
+        self.assertEqual(rdata["reviewers"], 2)
+
+        # Switch back to 1 reviewer cleanly
+        code, res1 = self._req("POST", "/api/review/config",
+                               body={"project": self.proj_cfg["id"], "reviewers": 1},
+                               headers=self._auth_headers())
+        self.assertEqual(code, 200)
+        self.assertEqual(res1["reviewers"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2324,7 +2324,7 @@ class WebUIServerTests(unittest.TestCase):
     def test_version(self):
         from aistudio import common
         ver_file = ROOT / "VERSION"
-        self.assertEqual(ver_file.read_text(encoding="utf-8").strip() if ver_file.is_file() else common.VERSION, "1.3.0")
+        self.assertEqual(ver_file.read_text(encoding="utf-8").strip() if ver_file.is_file() else common.VERSION, "1.3.1")
 
 
 class WebUIPreviewRedactionIndependentTests(unittest.TestCase):
